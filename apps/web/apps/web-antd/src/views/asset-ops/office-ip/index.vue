@@ -9,22 +9,15 @@
  * 待我审批 ← 我的待办（approval 步骤）；待配置/待交付 ← 实例当前步骤
  * （配置-分配IP / 交付-开通确认，步骤名与 0066 种子定义固定对应）。
  */
-import type { AssetOpsFlowApi } from '#/api/asset-ops/flow';
-
 import { computed, onActivated, onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 
 import { message } from 'ant-design-vue';
 
-import {
-  approveFlowStep,
-  completeFlowStep,
-  getFlowInstance,
-  getFlowInstancePage,
-  getFlowTodo,
-  rejectFlowStep,
-} from '#/api/asset-ops/flow';
+import { getFlowInstance, getFlowInstancePage } from '#/api/asset-ops/flow';
+import FlowActionModal from '../components/FlowActionModal.vue';
+import { useFlowTicket } from '../composables/useFlowTicket';
 import { useLocalTableSearch } from '../composables/useLocalTableSearch';
 import OfficeIpForm from './office-ip-form.vue';
 
@@ -40,11 +33,38 @@ const STATUS_MAP: Record<string, { color: string; label: string }> = {
 };
 
 const instances = ref<any[]>([]);
-const todos = ref<AssetOpsFlowApi.FlowTodo[]>([]);
 const loading = ref(false);
 const activeTab = ref('all');
 
 const applyVisible = ref(false);
+
+/* ---------- 流程操作（审批/配置/交付）：状态机见 composables/useFlowTicket ----------
+ * 实例行不携带 stepKey：审批动作从待办取，assign/deliver 由 composable
+ * 提交时动态解析 active manual 步骤（旧实现直接取 row.stepKey 会打到
+ * /step/undefined/complete）。 */
+const {
+  actionLabel,
+  actionPlaceholder,
+  flowAction,
+  flowTodos: todos,
+  loadFlowTodos,
+  openFlowAction,
+  submitFlowAction,
+} = useFlowTicket<any>({
+  filterTodo: (t) =>
+    t.type === 'approval' && String(t.title ?? '').includes('办公网IP申报'),
+  getInstanceId: (row) => row.id,
+  getRowTitle: (row) => row.title ?? '',
+  onChanged: load,
+  manualActions: {
+    assign: {
+      label: '完成配置',
+      placeholder:
+        '分配的 IP 与配置说明（如 192.168.1.101 / 交换机端口 G1/0/12）',
+    },
+    deliver: { label: '确认开通', placeholder: '开通确认说明' },
+  },
+});
 
 /** 行归一：待办行与实例行统一字段（payload 直出申报明细）。 */
 function todoRow(t: any) {
@@ -71,9 +91,10 @@ function todoRow(t: any) {
 async function load() {
   loading.value = true;
   try {
-    const [page, todoList] = await Promise.all([
+    const [page] = await Promise.all([
       getFlowInstancePage({ pageNo: 1, pageSize: 100 }),
-      getFlowTodo().catch(() => [] as any),
+      // 待办独立拉取（内部 catch，失败不阻塞列表）
+      loadFlowTodos(),
     ]);
     instances.value = (page?.list ?? []).map((i: any) => ({
       ...i,
@@ -85,9 +106,6 @@ async function load() {
       deviceType: i.payload?.deviceType ?? '',
       hostname: i.payload?.hostname ?? '',
     })).filter((i: any) => i.definitionName === FLOW_NAME);
-    todos.value = (todoList ?? []).filter(
-      (t: any) => t.type === 'approval' && String(t.title ?? '').includes('办公网IP申报'),
-    ) as any;
   } finally {
     loading.value = false;
   }
@@ -189,72 +207,6 @@ const stepIndex = computed(() => {
   }
 });
 
-/* ---------- 操作：审批 / 配置完成 / 交付确认 ---------- */
-const actionState = reactive({
-  comment: '',
-  instanceId: 0,
-  mode: '' as '' | 'approve' | 'assign' | 'deliver' | 'reject',
-  stepKey: '',
-  title: '',
-  visible: false,
-});
-
-function openAction(
-  mode: 'approve' | 'assign' | 'deliver' | 'reject',
-  row: any,
-) {
-  Object.assign(actionState, {
-    comment: '',
-    instanceId: row.id,
-    mode,
-    stepKey: row.stepKey,
-    title: row.title,
-    visible: true,
-  });
-}
-
-async function submitAction() {
-  const { comment, instanceId, mode, stepKey } = actionState;
-  if (mode === 'reject' && !comment.trim()) {
-    message.error('拒绝必须填写原因');
-    return;
-  }
-  try {
-    if (mode === 'reject') {
-      await rejectFlowStep(instanceId, stepKey, { comment });
-    } else if (mode === 'approve') {
-      await approveFlowStep(instanceId, stepKey, { comment });
-    } else {
-      // 配置/交付：manual complete，备注记录分配 IP 或开通结论
-      await completeFlowStep(instanceId, stepKey, {
-        comment,
-        result: { note: comment },
-      });
-    }
-    message.success('已处理');
-    actionState.visible = false;
-    load();
-  } catch (error: any) {
-    message.error(error?.message ?? '操作失败');
-  }
-}
-
-const ACTION_PLACEHOLDER: Record<string, string> = {
-  approve: '审批备注（可选）',
-  assign: '分配的 IP 与配置说明（如 192.168.1.101 / 交换机端口 G1/0/12）',
-  deliver: '开通确认说明（可选）',
-  reject: '拒绝原因（必填）',
-};
-const ACTION_TITLE: Record<string, string> = {
-  approve: '通过',
-  assign: '完成配置',
-  deliver: '确认开通',
-  reject: '拒绝',
-};
-const actionTitle = computed(
-  () => `${ACTION_TITLE[actionState.mode] ?? ''}：${actionState.title}`,
-);
-
 onMounted(load);
 onActivated(load);
 </script>
@@ -335,14 +287,14 @@ onActivated(load);
                 <a-button
                   danger
                   size="small"
-                  @click="openAction('reject', record)"
+                  @click="openFlowAction(record, 'reject')"
                 >
                   拒绝
                 </a-button>
                 <a-button
                   size="small"
                   type="primary"
-                  @click="openAction('approve', record)"
+                  @click="openFlowAction(record, 'approve')"
                 >
                   通过
                 </a-button>
@@ -351,7 +303,7 @@ onActivated(load);
                 v-else-if="activeTab === 'assign'"
                 size="small"
                 type="primary"
-                @click="openAction('assign', record)"
+                @click="openFlowAction(record, 'assign')"
               >
                 完成配置
               </a-button>
@@ -359,7 +311,7 @@ onActivated(load);
                 v-else-if="activeTab === 'deliver'"
                 size="small"
                 type="primary"
-                @click="openAction('deliver', record)"
+                @click="openFlowAction(record, 'deliver')"
               >
                 确认开通
               </a-button>
@@ -378,18 +330,15 @@ onActivated(load);
         <OfficeIpForm @submitted="applyVisible = false; load()" />
       </a-modal>
 
-      <!-- 操作弹窗 -->
-      <a-modal
-        v-model:open="actionState.visible"
-        :title="actionTitle"
-        @ok="submitAction"
-      >
-        <a-textarea
-          v-model:value="actionState.comment"
-          :rows="3"
-          :placeholder="ACTION_PLACEHOLDER[actionState.mode]"
-        />
-      </a-modal>
+      <!-- 操作弹窗（审批 / 配置 / 交付） -->
+      <FlowActionModal
+        v-model:comment="flowAction.comment"
+        v-model:open="flowAction.visible"
+        :placeholder="actionPlaceholder(flowAction.mode)"
+        :required="flowAction.mode === 'reject'"
+        :title="`${actionLabel(flowAction.mode)}：${flowAction.title}`"
+        @ok="submitFlowAction"
+      />
 
       <!-- 详情：步骤条 + 申报字段 + 处理时间线 -->
       <a-modal

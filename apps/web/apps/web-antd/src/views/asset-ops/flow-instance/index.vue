@@ -16,15 +16,14 @@ import {
   useVbenVxeGrid,
 } from '#/adapter/vxe-table';
 import {
-  approveFlowStep,
   cancelFlowInstance,
   getFlowInstance,
   getFlowInstancePage,
-  getFlowTodo,
-  rejectFlowStep,
   retryFlowStep,
 } from '#/api/asset-ops/flow';
 import { stepTypeLabel } from '#/views/asset-ops/flow-definition/data';
+import FlowActionModal from '../components/FlowActionModal.vue';
+import { useFlowTicket } from '../composables/useFlowTicket';
 
 const STATUS_LABEL: Record<string, string> = {
   running: '进行中',
@@ -81,13 +80,27 @@ const [Grid, gridApi] = useVbenVxeGrid({
   gridEvents: {},
 });
 
-/* ---------- 我的待办 ---------- */
-const todos = ref<AssetOpsFlowApi.FlowTodo[]>([]);
-async function loadTodos() {
-  try {
-    todos.value = await getFlowTodo();
-  } catch {
-    todos.value = [];
+/* ---------- 我的待办 + 步骤操作（状态机见 composables/useFlowTicket） ---------- */
+// 待办区同时展示审批与执行两类步骤，filterTodo 放行全部。
+const {
+  actionLabel,
+  flowAction,
+  flowTodos: todos,
+  loadFlowTodos: loadTodos,
+  openFlowAction: openAction,
+  submitFlowAction: submitAction,
+} = useFlowTicket<AssetOpsFlowApi.FlowTodo>({
+  filterTodo: () => true,
+  getInstanceId: (todo) => todo.instanceId,
+  getRowTitle: (todo) => todo.stepName,
+  onChanged: refreshAfterAction,
+});
+
+async function refreshAfterAction() {
+  gridApi.query();
+  await loadTodos();
+  if (detailVisible.value && detail.instance) {
+    openDetail(detail.instance);
   }
 }
 
@@ -122,50 +135,6 @@ function stepOutput(step: AssetOpsFlowApi.FlowStepInstance): string {
   if (!output) return '';
   const text = JSON.stringify(output);
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
-}
-
-/* ---------- 步骤操作 ---------- */
-const actionState = reactive({
-  visible: false,
-  instanceId: 0,
-  stepKey: '',
-  stepName: '',
-  mode: 'approve' as 'approve' | 'complete' | 'reject',
-  comment: '',
-});
-function openAction(todo: AssetOpsFlowApi.FlowTodo, mode: 'approve' | 'reject') {
-  actionState.instanceId = todo.instanceId;
-  actionState.stepKey = todo.stepKey;
-  actionState.stepName = todo.stepName;
-  actionState.mode = mode;
-  actionState.comment = '';
-  actionState.visible = true;
-}
-async function submitAction() {
-  if (actionState.mode === 'reject' && !actionState.comment.trim()) {
-    message.error('拒绝必须填写原因');
-    return;
-  }
-  try {
-    if (actionState.mode === 'reject') {
-      await rejectFlowStep(actionState.instanceId, actionState.stepKey, {
-        comment: actionState.comment,
-      });
-    } else {
-      await approveFlowStep(actionState.instanceId, actionState.stepKey, {
-        comment: actionState.comment,
-      });
-    }
-    message.success('已处理');
-    actionState.visible = false;
-    loadTodos();
-    gridApi.query();
-    if (detailVisible.value && detail.instance) {
-      openDetail(detail.instance);
-    }
-  } catch (error: any) {
-    message.error(error?.message ?? '操作失败');
-  }
 }
 
 async function handleCancel(row: any) {
@@ -259,18 +228,14 @@ onMounted(loadTodos);
     </a-card>
 
     <!-- 步骤操作弹窗 -->
-    <a-modal
-      v-model:open="actionState.visible"
-      :title="`${actionState.mode === 'reject' ? '拒绝' : '通过'}：${actionState.stepName}`"
-      :mask-closable="false"
+    <FlowActionModal
+      v-model:comment="flowAction.comment"
+      v-model:open="flowAction.visible"
+      :placeholder="flowAction.mode === 'reject' ? '拒绝原因' : '备注（可选）'"
+      :required="flowAction.mode === 'reject'"
+      :title="`${actionLabel(flowAction.mode)}：${flowAction.title}`"
       @ok="submitAction"
-    >
-      <a-textarea
-        v-model:value="actionState.comment"
-        :rows="3"
-        :placeholder="actionState.mode === 'reject' ? '拒绝原因（必填）' : '备注（可选）'"
-      />
-    </a-modal>
+    />
 
     <!-- 详情：步骤时间线 -->
     <a-modal

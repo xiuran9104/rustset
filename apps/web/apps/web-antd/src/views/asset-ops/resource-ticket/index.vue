@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onActivated, onMounted, reactive, ref } from 'vue';
+import { computed, onActivated, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
@@ -7,16 +7,17 @@ import { message } from 'ant-design-vue';
 import { getCloudPlatformList, getCloudZoneList } from '#/api/scan/cloud-platform';
 import { getMachineRoomList } from '#/api/scan/machine-room';
 import { approveTicket, deleteResourceTicket, deliverTicket, getResourceTicketList, getTicketAttachments, getTicketApprovalHistory, provisionTicket } from '#/api/scan/resource-ticket';
-import { approveFlowStep, completeFlowStep, getFlowDefinitionPage, getFlowInstance, getFlowTodo, rejectFlowStep, startFlowInstance } from '#/api/asset-ops/flow';
+import { startFlowInstance } from '#/api/asset-ops/flow';
 import { uploadFile } from '#/api/infra/file';
 import { requestClient } from '#/api/request';
 import { getCloudResourceList } from '#/api/scan/cloud-resource';
 import { getPhysicalResourceList } from '#/api/scan/physical-resource';
 import { getSecurityProductList } from '#/api/scan/security-product';
 import { createBusinessApplication, getBusinessApplicationList } from '#/api/scan/business-application';
-import { getUserPage } from '#/api/system/user';
 import { useUserStore } from '@vben/stores';
 import { getCloudProviderConfigList } from '#/api/scan/cloud-provider-config';
+import FlowActionModal from '../components/FlowActionModal.vue';
+import { resolveFlowDefinitionByName, useFlowTicket } from '../composables/useFlowTicket';
 import { useLocalTableSearch } from '../composables/useLocalTableSearch';
 
 interface Ticket { id?:number; ticket_type:string; risk_level:string; target_resource_id?:number; target_config?:string; maintenance_window?:string; allow_interruption?:boolean; backup_confirmed?:boolean; rollback_plan?:string; retention_until?:string; expire_at?:string; expiry_remind_stage?:number; approval_stage:number; approval_total:number; current_approval_role?:string; ecs_name:string; resource_type:string; ticket_status:string; customer_name?:string; cloud_region?:string; cpu_cores:number; memory_gb:number; created_at:string; approver?:string; approve_comment?:string; provisioner?:string; provision_details?:string; deliverer?:string; deliver_comment?:string; ecs_type?:string; ecs_os?:string; ip_address?:string; applicant_name?:string; cloud_platform_id?:number; machine_room_id?:number; resource_count?:number; system_disk?:string; system_disk_size_gb?:number; data_disk?:string; security_products?:string; remarks?:string; flowInstanceId?:number; flowStatus?:string; }
@@ -29,7 +30,7 @@ const provisionVisible=ref(false); const provisionTicketRecord=ref<Ticket|null>(
 const emptyProvisionForm=()=>({config_id:undefined as number|undefined,image_id:'',flavor:'',availability_zone:'',subnet_id:'',vpc_id:'',security_groups:[] as string[],details:''});
 const provisionForm=ref(emptyProvisionForm());
 const zones=ref<any[]>([]); const platforms=ref<any[]>([]); const rooms=ref<any[]>([]); const securityProducts=ref<any[]>([]);
-const providerConfigs=ref<any[]>([]); const businessResources=ref<any[]>([]); const users=ref<any[]>([]); const applications=ref<any[]>([]);
+const providerConfigs=ref<any[]>([]); const businessResources=ref<any[]>([]); const applications=ref<any[]>([]);
 const targetResourceType=ref<'cloud'|'physical'>('cloud');
 const defaultForm=()=>({idempotency_key:crypto.randomUUID(),ticket_type:'create',target_resource_id:undefined as number|undefined,target_config:'',maintenance_window:'',allow_interruption:false,backup_confirmed:false,rollback_plan:'',retention_until:'',expire_at:'',ecs_name:'',resource_type:'cloud',// 申请人由后端从登录态自动取
   provider_id:undefined as number|undefined,cloud_platform_id:undefined as number|undefined,cloud_platform_name:'',machine_room_id:undefined as number|undefined,cloud_region:'',cloud_category:'',zone_name:'',zone_cabinet:'',rack_units:0,customer_name:'',customer_user_id:undefined as number|undefined,application_id:undefined as number|undefined,project_name:'',application_name:'',contract_name:'',ecs_type:'通用型',ecs_os:'Linux',resource_count:1,cpu_cores:4,memory_gb:8,system_disk:'高性能云硬盘',system_disk_size_gb:100,data_disk:'',has_security_product:false,security_products:[] as number[],ip_address:'',remarks:'',
@@ -98,7 +99,47 @@ const tabs=[{key:'all',label:'全部工单',statuses:[]},{key:'approval',label:'
 const filteredTickets=computed(()=>{const tab=tabs.find(item=>item.key===activeTab.value);return !tab?.statuses.length?searchedTickets.value:searchedTickets.value.filter(ticket=>tab.statuses.includes(ticket.ticket_status));});
 const columns=[{title:'工单名称',dataIndex:'ecs_name'},{title:'工单类型',key:'ticket_type'},{title:'申请人',dataIndex:'applicant_name'},{title:'资源类型',key:'resource_type'},{title:'状态',key:'ticket_status'},{title:'审批进度',key:'approval_progress'},{title:'云平台',key:'cloud_platform_id'},{title:'规格',key:'spec'},{title:'创建时间',dataIndex:'created_at'},{title:'操作',key:'actions',width:300}];
 
-async function fetchData(){loading.value=true;try{const rows=await Promise.all([getResourceTicketList(),getCloudZoneList(),getCloudPlatformList(),getMachineRoomList(),getSecurityProductList(),getCloudProviderConfigList(),getCloudResourceList(),getPhysicalResourceList(),getUserPage({pageNo:1,pageSize:500}),getBusinessApplicationList(),getFlowTodo().catch(()=>[])]);data.value=rows[0] as any;zones.value=rows[1] as any;platforms.value=rows[2] as any;rooms.value=rows[3] as any;securityProducts.value=rows[4] as any;providerConfigs.value=rows[5] as any;businessResources.value=[...(rows[6] as any[]).map(item=>({...item,resource_type:'cloud'})),...(rows[7] as any[]).map(item=>({...item,resource_type:'physical'}))];users.value=((rows[8] as any)?.list??[]) as any;applications.value=rows[9] as any;flowTodos.value=((rows[10] as any[])??[]).filter(t=>t.type==='approval');}catch{message.error('加载失败');}finally{loading.value=false;}}
+// ---- 原生流程操作（本页直审 + 操作推进流程）：状态机见 composables/useFlowTicket ----
+const {
+  actionLabel,
+  advanceFlowManual,
+  flowAction,
+  loadFlowTodos,
+  openFlowAction,
+  submitFlowAction,
+  todoFor,
+} = useFlowTicket<Ticket>({ onChanged: fetchData });
+
+async function fetchData(){
+  loading.value=true;
+  try{
+    const rows=await Promise.all([
+      getResourceTicketList(),
+      getCloudZoneList(),
+      getCloudPlatformList(),
+      getMachineRoomList(),
+      getSecurityProductList(),
+      getCloudProviderConfigList(),
+      getCloudResourceList(),
+      getPhysicalResourceList(),
+      getBusinessApplicationList(),
+      // 待办独立拉取（内部 catch，失败不阻塞列表）
+      loadFlowTodos(),
+    ]);
+    data.value=rows[0] as any;
+    zones.value=rows[1] as any;
+    platforms.value=rows[2] as any;
+    rooms.value=rows[3] as any;
+    securityProducts.value=rows[4] as any;
+    providerConfigs.value=rows[5] as any;
+    businessResources.value=[
+      ...(rows[6] as any[]).map(item=>({...item,resource_type:'cloud'})),
+      ...(rows[7] as any[]).map(item=>({...item,resource_type:'physical'})),
+    ];
+    applications.value=rows[8] as any;
+  }catch{message.error('加载失败');}
+  finally{loading.value=false;}
+}
 const route = useRoute();
 const router = useRouter();
 onMounted(async () => {
@@ -122,13 +163,6 @@ async function openCreate(){await fetchData();createForm.value=defaultForm();cre
 async function showDetail(ticket:Ticket){detailTicket.value=ticket;approvalHistory.value=ticket.id?await getTicketApprovalHistory(ticket.id):[];detailAttachments.value=ticket.id?await getTicketAttachments(ticket.id):[];detailVisible.value=true;}
 function handlePlatformChange(platformId:number){const platform=platforms.value.find(item=>item.id===platformId);const zone=zones.value.find(item=>item.id===platform?.zone_id);createForm.value.provider_id=zone?.provider_id;createForm.value.zone_name=zone?.zone_name||'';createForm.value.cloud_platform_name=platform?.platform_name||'';createForm.value.cloud_region=zone?.zone_name||platform?.platform_name||'';createForm.value.machine_room_id=undefined;}
 function handleResourceTypeChange(){createForm.value.cloud_platform_id=undefined;createForm.value.machine_room_id=undefined;createForm.value.provider_id=undefined;createForm.value.zone_name='';}
-/** 按名字定位启用中的种子流程定义（原生审批链）。 */
-async function resolveFlowDefinition(name:string):Promise<number>{
-  const page=await getFlowDefinitionPage({pageNo:1,pageSize:100});
-  const hit=(page?.list??[]).find((d:any)=>d.name===name&&d.status===0);
-  if(!hit){message.error(`未找到启用中的「${name}」流程定义`);return 0;}
-  return hit.id;
-}
 
 // 创建即发起原生流程：create 类走「云资源申请流程」，变更类走「资源变更
 // 申请流程」；审批在流程实例/我的待办处理，工单由流程 create_ticket 落台账。
@@ -144,7 +178,7 @@ async function handleCreate(){
   const common={applicantName,department:createForm.value.department.trim(),supervisorUsername:createForm.value.supervisorUsername.trim()};
   let definitionId:number;let payload:Record<string,any>;
   if(createForm.value.ticket_type==='create'){
-    definitionId=await resolveFlowDefinition('云资源申请流程');if(!definitionId)return;
+    definitionId=await resolveFlowDefinitionByName('云资源申请流程');if(!definitionId)return;
     payload={...common,
       ecsName:createForm.value.ecs_name,
       resourceType:createForm.value.resource_type,
@@ -168,7 +202,7 @@ async function handleCreate(){
       expireAt:createForm.value.expire_at,
       reason:createForm.value.remarks};
   }else{
-    definitionId=await resolveFlowDefinition('资源变更申请流程');if(!definitionId)return;
+    definitionId=await resolveFlowDefinitionByName('资源变更申请流程');if(!definitionId)return;
     payload={...common,
       ticketType:createForm.value.ticket_type,
       ecsName:createForm.value.ecs_name,
@@ -193,38 +227,6 @@ async function handleCreate(){
 }
 async function handleApprove(ticket:Ticket){const result:any=await approveTicket(ticket.id!,{approved:true,comment:'审批通过'});message.success(result?.message||'本级审批完成');fetchData();}async function handleReject(ticket:Ticket){await approveTicket(ticket.id!,{approved:false,comment:'审批拒绝'});message.success('已拒绝');fetchData();}
 
-/* ---------- 原生流程操作（本页直审 + 操作推进流程） ---------- */
-// 我的待办（审批步骤）——工单行 flowInstanceId 匹配待办即可在本页直接审批。
-const flowTodos=ref<any[]>([]);
-async function loadFlowTodos(){try{flowTodos.value=(await getFlowTodo() as any[]).filter(t=>t.type==='approval');}catch{flowTodos.value=[];}}
-function todoFor(flowInstanceId?:number){return flowInstanceId?flowTodos.value.find(t=>t.instanceId===flowInstanceId):undefined;}
-
-const flowActionState=reactive({visible:false,approved:true,comment:'',instanceId:0,stepKey:'',title:''});
-function openFlowApprove(ticket:Ticket,approved:boolean){
-  const todo=todoFor(ticket.flowInstanceId);
-  if(!todo){message.warning('未找到你的审批待办');return;}
-  Object.assign(flowActionState,{visible:true,approved,comment:'',instanceId:ticket.flowInstanceId!,stepKey:todo.stepKey,title:ticket.ecs_name});
-}
-async function submitFlowApprove(){
-  if(!flowActionState.approved&&!flowActionState.comment.trim()){message.error('流程审批拒绝必须填写原因');return;}
-  try{
-    if(flowActionState.approved){await approveFlowStep(flowActionState.instanceId,flowActionState.stepKey,{comment:flowActionState.comment});}
-    else{await rejectFlowStep(flowActionState.instanceId,flowActionState.stepKey,{comment:flowActionState.comment});}
-    message.success(flowActionState.approved?'流程审批已通过':'流程审批已拒绝');
-    flowActionState.visible=false;fetchData();loadFlowTodos();
-  }catch(error:any){message.error(error?.message??'流程审批失败');}
-}
-
-// 工单页操作（配置/交付）后推进流程实例的 active manual 步骤（如
-// 「资源供应确认」）——失败静默（runner/流程实例页兜底），不打断工单操作。
-async function advanceFlowManual(instanceId?:number,note:string='工单页操作完成'){
-  if(!instanceId)return;
-  try{
-    const data=await getFlowInstance(instanceId);
-    const step=(data.steps??[]).find((s:any)=>s.status==='active'&&s.type==='manual');
-    if(step){await completeFlowStep(instanceId,step.stepKey,{comment:note});}
-  }catch{/* 静默 */ }
-}
 function openProvision(ticket:Ticket){
   provisionTicketRecord.value=ticket;
   const configs=providerConfigs.value.filter(item=>item.platform_id===ticket.cloud_platform_id&&['active','enabled'].includes(item.status));
@@ -258,9 +260,9 @@ async function handleProvision(){const record=provisionTicketRecord.value;if(!re
           <template v-else-if="column.key==='actions'"><a-space :size="12" wrap>
             <a-button size="small" @click="showDetail(record)">详情</a-button>
             <template v-if="record.ticket_status==='pending_approval'&&record.flowStatus==='running'">
-              <template v-if="todoFor(record.flowInstanceId)">
-                <a-button v-access:code="['infra:resource-ticket:approve']" type="primary" size="small" @click="openFlowApprove(record,true)">流程通过</a-button>
-                <a-button v-access:code="['infra:resource-ticket:approve']" danger size="small" @click="openFlowApprove(record,false)">流程拒绝</a-button>
+              <template v-if="todoFor(record)">
+                <a-button v-access:code="['infra:resource-ticket:approve']" type="primary" size="small" @click="openFlowAction(record,'approve')">流程通过</a-button>
+                <a-button v-access:code="['infra:resource-ticket:approve']" danger size="small" @click="openFlowAction(record,'reject')">流程拒绝</a-button>
               </template>
               <a-tooltip v-else title="原生流程审批中，由步骤办理人处理（流程实例 / 我的待办）">
                 <a-tag color="blue">流程审批中</a-tag>
@@ -343,9 +345,14 @@ async function handleProvision(){const record=provisionTicketRecord.value;if(!re
           </a-row>
         </a-form>
       </a-modal>
-      <a-modal v-model:open="flowActionState.visible" :title="`${flowActionState.approved?'流程审批通过':'流程审批拒绝'}：${flowActionState.title}`" @ok="submitFlowApprove">
-        <a-textarea v-model:value="flowActionState.comment" :rows="3" :placeholder="flowActionState.approved?'审批备注（可选）':'拒绝原因（必填）'" />
-      </a-modal>
+      <FlowActionModal
+        v-model:comment="flowAction.comment"
+        v-model:open="flowAction.visible"
+        :placeholder="flowAction.mode==='reject'?'拒绝原因':'审批备注（可选）'"
+        :required="flowAction.mode==='reject'"
+        :title="`${actionLabel(flowAction.mode)}：${flowAction.title}`"
+        @ok="submitFlowAction"
+      />
       <a-modal v-model:open="deliverVisible" title="确认交付" @ok="confirmDeliver">
         <a-form layout="vertical">
           <a-form-item label="交付备注"><a-textarea v-model:value="deliverComment" :rows="2" placeholder="交付说明、验收结论等" /></a-form-item>

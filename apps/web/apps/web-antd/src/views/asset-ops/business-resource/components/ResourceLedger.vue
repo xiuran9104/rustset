@@ -7,7 +7,7 @@ import { message } from 'ant-design-vue';
 
 import { getCloudPlatformList, getCloudZoneList } from '#/api/scan/cloud-platform';
 import { getBusinessApplicationList } from '#/api/scan/business-application';
-import { getUserPage } from '#/api/system/user';
+import { getSimpleUserList } from '#/api/system/user';
 import {
   createCloudResource,
   deleteCloudResource,
@@ -191,19 +191,20 @@ const permissionCode = computed(() => (suffix: string) =>
 async function fetchData() {
   loading.value = true;
   try {
-    const [resources, roomRows, platformRows, zoneRows, userPage, appRows] = await Promise.all([
+    const [resources, roomRows, platformRows, zoneRows, userRows, appRows] = await Promise.all([
       api.value.list(),
       getMachineRoomList(),
       getCloudPlatformList(),
       getCloudZoneList(),
-      getUserPage({ pageNo: 1, pageSize: 500 }),
+      // 客户参考数据走 simple-list（全量、无 200 条截断），替代 getUserPage(500)
+      getSimpleUserList(),
       getBusinessApplicationList(),
     ]);
     data.value = resources as any;
     rooms.value = roomRows as any;
     platforms.value = platformRows as any;
     zones.value = zoneRows as any;
-    users.value = ((userPage as any)?.list ?? []) as any;
+    users.value = userRows as any;
     applications.value = appRows as any;
   } catch {
     message.error('加载失败');

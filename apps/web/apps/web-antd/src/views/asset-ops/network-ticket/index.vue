@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onActivated, onMounted, reactive, ref } from 'vue';
+import { computed, onActivated, onMounted, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 
@@ -20,16 +20,15 @@ import {
   deliverTicket,
   getResourceTicketList,
 } from '#/api/scan/resource-ticket';
-import {
-  approveFlowStep,
-  getFlowDefinitionPage,
-  getFlowTodo,
-  rejectFlowStep,
-  startFlowInstance,
-} from '#/api/asset-ops/flow';
+import { startFlowInstance } from '#/api/asset-ops/flow';
 import { getBusinessApplicationList } from '#/api/scan/business-application';
-import { getUserPage } from '#/api/system/user';
 import { useUserStore } from '@vben/stores';
+
+import FlowActionModal from '../components/FlowActionModal.vue';
+import {
+  resolveFlowDefinitionByName,
+  useFlowTicket,
+} from '../composables/useFlowTicket';
 
 interface NetworkTicket {
   id?: number;
@@ -60,7 +59,6 @@ const loading = ref(false);
 const modalVisible = ref(false);
 const submitting = ref(false);
 const applications = ref<any[]>([]);
-const users = ref<any[]>([]);
 
 const activeTab = ref('pending');
 
@@ -94,6 +92,17 @@ const statusMap: Record<string, { color: string; label: string }> = {
 };
 
 const userStore = useUserStore();
+
+/* ---------- 原生流程审批（本页直审，待办匹配） ---------- */
+const {
+  actionLabel,
+  flowAction,
+  loadFlowTodos,
+  openFlowAction,
+  submitFlowAction,
+  todoFor,
+} = useFlowTicket<NetworkTicket>({ onChanged: fetchData });
+
 const tabs = [
   { key: 'mine', label: '我的申请', statuses: [] },
   { key: 'approval', label: '待审批', statuses: ['pending_approval'] },
@@ -130,16 +139,12 @@ const columns: any[] = [
 async function fetchData() {
   loading.value = true;
   try {
-    const [tickets, appRows, userPage, todoList] = await Promise.all([
+    const [tickets, appRows] = await Promise.all([
       getResourceTicketList(),
       getBusinessApplicationList(),
-      getUserPage({ pageNo: 1, pageSize: 500 }),
-      getFlowTodo().catch(() => []),
+      // 待办独立拉取（内部 catch，失败不阻塞列表）
+      loadFlowTodos(),
     ]);
-    // 我的审批待办（流程实例 id 匹配 → 本页直接审批）
-    flowTodos.value = ((todoList ?? []) as any[]).filter(
-      (t) => t.type === 'approval',
-    );
     const all = tickets as any[];
     // 原生流程路径落单 ticketType=network_change（0067 种子流程），与存量
     // create 类网络工单一并展示。
@@ -149,7 +154,6 @@ async function fetchData() {
         ['create', 'network_change'].includes(ticket.ticket_type || ''),
     );
     applications.value = appRows as any;
-    users.value = ((userPage as any)?.list ?? []) as any;
   } catch {
     message.error('加载失败');
   } finally {
@@ -201,20 +205,14 @@ async function handleSubmit() {
     return;
   }
   // 原生流程：按名字定位启用中的「网络策略申请流程」（0067 种子）。
-  const page = await getFlowDefinitionPage({ pageNo: 1, pageSize: 100 });
-  const definition = (page?.list ?? []).find(
-    (d: any) => d.name === '网络策略申请流程' && d.status === 0,
-  );
-  if (!definition) {
-    message.error('未找到启用中的「网络策略申请流程」定义');
-    return;
-  }
+  const definitionId = await resolveFlowDefinitionByName('网络策略申请流程');
+  if (!definitionId) return;
   const applicantName =
     userStore.userInfo?.nickname || userStore.userInfo?.username || '';
   submitting.value = true;
   try {
     await startFlowInstance({
-      definitionId: definition.id,
+      definitionId,
       title: `${applicantName} 网络策略申请 ${form.value.ecs_name}`,
       payload: {
         applicantName,
@@ -249,63 +247,6 @@ async function handleApprove(ticket: NetworkTicket, approved: boolean) {
   });
   message.success(result?.message || '操作成功');
   await fetchData();
-}
-
-/* ---------- 原生流程审批（本页直审，待办匹配） ---------- */
-const flowTodos = ref<any[]>([]);
-
-function todoFor(flowInstanceId?: number) {
-  return flowInstanceId
-    ? flowTodos.value.find((t) => t.instanceId === flowInstanceId)
-    : undefined;
-}
-
-const flowAction = reactive({
-  comment: '',
-  approved: true,
-  instanceId: 0,
-  stepKey: '',
-  title: '',
-  visible: false,
-});
-
-function openFlowApprove(record: NetworkTicket, approved: boolean) {
-  const todo = todoFor(record.flowInstanceId);
-  if (!todo) {
-    message.warning('未找到你的审批待办');
-    return;
-  }
-  Object.assign(flowAction, {
-    approved,
-    comment: '',
-    instanceId: record.flowInstanceId!,
-    stepKey: todo.stepKey,
-    title: record.ecs_name || '',
-    visible: true,
-  });
-}
-
-async function submitFlowApprove() {
-  if (!flowAction.approved && !flowAction.comment.trim()) {
-    message.error('流程审批拒绝必须填写原因');
-    return;
-  }
-  try {
-    if (flowAction.approved) {
-      await approveFlowStep(flowAction.instanceId, flowAction.stepKey, {
-        comment: flowAction.comment,
-      });
-    } else {
-      await rejectFlowStep(flowAction.instanceId, flowAction.stepKey, {
-        comment: flowAction.comment,
-      });
-    }
-    message.success(flowAction.approved ? '流程审批已通过' : '流程审批已拒绝');
-    flowAction.visible = false;
-    await fetchData();
-  } catch (error: any) {
-    message.error(error?.message ?? '流程审批失败');
-  }
 }
 
 async function handleDeliver(ticket: NetworkTicket) {
@@ -359,12 +300,12 @@ async function handleDeliver(ticket: NetworkTicket) {
           <template v-else-if="column.key === 'actions'">
             <Space :size="8">
               <template v-if="record.ticket_status === 'pending_approval'">
-                <template v-if="record.flowStatus === 'running' && todoFor(record.flowInstanceId)">
+                <template v-if="record.flowStatus === 'running' && todoFor(record)">
                   <Button
                     v-access:code="['infra:resource-ticket:approve']"
                     type="link"
                     size="small"
-                    @click="openFlowApprove(record, true)"
+                    @click="openFlowAction(record, 'approve')"
                   >
                     流程通过
                   </Button>
@@ -373,7 +314,7 @@ async function handleDeliver(ticket: NetworkTicket) {
                     type="link"
                     size="small"
                     danger
-                    @click="openFlowApprove(record, false)"
+                    @click="openFlowAction(record, 'reject')"
                   >
                     流程拒绝
                   </Button>
@@ -424,17 +365,16 @@ async function handleDeliver(ticket: NetworkTicket) {
       </Table>
 
       <!-- 流程审批弹窗（本页直审） -->
-      <a-modal
+      <FlowActionModal
+        v-model:comment="flowAction.comment"
         v-model:open="flowAction.visible"
-        :title="`${flowAction.approved ? '流程审批通过' : '流程审批拒绝'}：${flowAction.title}`"
-        @ok="submitFlowApprove"
-      >
-        <Textarea
-          v-model:value="flowAction.comment"
-          :rows="3"
-          :placeholder="flowAction.approved ? '审批备注（可选）' : '拒绝原因（必填）'"
-        />
-      </a-modal>
+        :placeholder="
+          flowAction.mode === 'reject' ? '拒绝原因' : '审批备注（可选）'
+        "
+        :required="flowAction.mode === 'reject'"
+        :title="`${actionLabel(flowAction.mode)}：${flowAction.title}`"
+        @ok="submitFlowAction"
+      />
 
       <!-- eslint-disable-next-line vue/no-v-html -->
       <a-modal

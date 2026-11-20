@@ -110,6 +110,12 @@ export function getFlowDefinition(id: number) {
     `/infra/flow-definition/get?id=${id}`,
   );
 }
+/** 按名称精确查启用中的定义 id（同名取最新）；发起实例前解析 definitionId 用 */
+export function getFlowDefinitionIdByName(name: string) {
+  return requestClient.get<number>('/infra/flow-definition/get-by-name', {
+    params: { name },
+  });
+}
 export function createFlowDefinition(data: AssetOpsFlowApi.FlowDefinition) {
   return requestClient.post('/infra/flow-definition/create', data);
 }

@@ -9,10 +9,9 @@ import { computed, reactive, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import { useUserStore } from '@vben/stores';
 
-import {
-  getFlowDefinitionPage,
-  startFlowInstance,
-} from '#/api/asset-ops/flow';
+import { startFlowInstance } from '#/api/asset-ops/flow';
+
+import { resolveFlowDefinitionByName } from '../composables/useFlowTicket';
 
 const emit = defineEmits(['submitted']);
 
@@ -55,20 +54,8 @@ async function handleSubmit() {
     message.error('申请 IP 格式无效');
     return;
   }
-  let definitionId = 0;
-  try {
-    const page = await getFlowDefinitionPage({ pageNo: 1, pageSize: 100 });
-    const hit = (page?.list ?? []).find(
-      (d: any) => d.name === OFFICE_IP_FLOW_NAME && d.status === 0,
-    );
-    if (hit) definitionId = hit.id;
-  } catch {
-    // 定义列表读取失败按未找到处理
-  }
-  if (!definitionId) {
-    message.error(`未找到启用中的「${OFFICE_IP_FLOW_NAME}」定义`);
-    return;
-  }
+  const definitionId = await resolveFlowDefinitionByName(OFFICE_IP_FLOW_NAME);
+  if (!definitionId) return;
   submitting.value = true;
   try {
     await startFlowInstance({

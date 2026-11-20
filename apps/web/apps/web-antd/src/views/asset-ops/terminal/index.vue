@@ -10,7 +10,8 @@ import { Page } from '@vben/common-ui';
 import { message } from 'ant-design-vue';
 
 import { requestClient } from '#/api/request';
-import { getFlowDefinitionPage, startFlowInstance } from '#/api/asset-ops/flow';
+import { startFlowInstance } from '#/api/asset-ops/flow';
+import { resolveFlowDefinitionByName } from '../composables/useFlowTicket';
 import { useLocalTableSearch } from '../composables/useLocalTableSearch';
 
 interface Terminal {
@@ -117,18 +118,12 @@ async function submitChange() {
     message.error('部门主管账号为必填项（动态审批人）');
     return;
   }
-  const page = await getFlowDefinitionPage({ pageNo: 1, pageSize: 100 });
-  const definition = (page?.list ?? []).find(
-    (d: any) => d.name === '终端变更申请流程' && d.status === 0,
-  );
-  if (!definition) {
-    message.error('未找到启用中的「终端变更申请流程」定义');
-    return;
-  }
+  const definitionId = await resolveFlowDefinitionByName('终端变更申请流程');
+  if (!definitionId) return;
   changeSubmitting.value = true;
   try {
     await startFlowInstance({
-      definitionId: definition.id,
+      definitionId,
       title: `终端变更 ${record.macAddress}`,
       payload: {
         supervisorUsername: changeForm.supervisorUsername.trim(),

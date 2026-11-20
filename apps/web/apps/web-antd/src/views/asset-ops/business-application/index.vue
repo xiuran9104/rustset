@@ -5,7 +5,7 @@ import { message } from 'ant-design-vue';
 import { getBusinessApplicationList, createBusinessApplication, updateBusinessApplication, deleteBusinessApplication, getApplicationEndpoints, addApplicationEndpoint } from '#/api/scan/business-application';
 import { getCloudResourceList } from '#/api/scan/cloud-resource';
 import { getPhysicalResourceList } from '#/api/scan/physical-resource';
-import { getUserPage } from '#/api/system/user';
+import { getSimpleUserList } from '#/api/system/user';
 import { useLocalTableSearch } from '../composables/useLocalTableSearch';
 interface App { id?: number; name: string; description?: string; owner_user_id?: number; status?: number; }
 const data = ref<App[]>([]); const loading = ref(false); const modalVisible = ref(false); const editingId = ref<number | undefined>();
@@ -16,7 +16,8 @@ const users = ref<any[]>([]); const cloudResources = ref<any[]>([]); const physi
 function ownerName(id?: number) { const u = users.value.find(item => item.id === id); return u?.nickname || u?.username || '-'; }
 function assetCount(appId: number | undefined, rows: any[]) { return rows.filter(item => item.application_id === appId).length; }
 const columns = [{ title: '名称', dataIndex: 'name' }, { title: '状态', key: 'status', width: 85 }, { title: '负责人', key: 'owner_user_id', width: 110 }, { title: '云资源', key: 'cloud_count', width: 85 }, { title: '物理资源', key: 'physical_count', width: 85 }, { title: '描述', dataIndex: 'description' }, { title: '操作', key: 'actions', width: 280 }];
-async function fetchData() { loading.value = true; try { const [appRows, cloudRows, physicalRows, userPage] = await Promise.all([getBusinessApplicationList(), getCloudResourceList(), getPhysicalResourceList(), getUserPage({ pageNo: 1, pageSize: 500 })]); data.value = appRows as any; cloudResources.value = cloudRows as any; physicalResources.value = physicalRows as any; users.value = ((userPage as any)?.list ?? []) as any; } catch { message.error('加载失败'); } finally { loading.value = false; } }
+// 用户参考数据走 simple-list（全量、无 200 条截断），替代 getUserPage(500)
+async function fetchData() { loading.value = true; try { const [appRows, cloudRows, physicalRows, userRows] = await Promise.all([getBusinessApplicationList(), getCloudResourceList(), getPhysicalResourceList(), getSimpleUserList()]); data.value = appRows as any; cloudResources.value = cloudRows as any; physicalResources.value = physicalRows as any; users.value = userRows as any; } catch { message.error('加载失败'); } finally { loading.value = false; } }
 onMounted(fetchData);
 onActivated(fetchData);
 function openCreate() { editingId.value = undefined; form.value = { name: '', description: '', owner_user_id: undefined, status: 0 }; modalVisible.value = true; }
