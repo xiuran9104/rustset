@@ -291,6 +291,7 @@ async fn firewall_push(
                 if result.success { "executed" } else { "failed" },
                 &result.detail,
                 Some(elapsed),
+                Some(request.policy_name.as_str()),
             )
             .await;
             if result.success {

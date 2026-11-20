@@ -3,6 +3,7 @@
 //! 但都必须经过这里的前置检查和后置审计。
 
 pub(crate) mod firewall;
+pub(crate) mod reconcile;
 pub(crate) mod vendors;
 
 use rustset_framework_database::DbPool;
@@ -77,7 +78,9 @@ pub async fn decide(
     }
 }
 
-/// 写审计记录：每次决策（执行/跳过/失败/熔断）都留痕。
+/// 写审计记录：每次决策（执行/跳过/失败/熔断/对账）都留痕。
+/// `policy_name` 是防火墙策略名锚点（AUTO-T{id}-…），供推送/撤除/对账
+/// 三类动作按策略追踪与期望集比对；非策略类动作传 None。
 #[allow(clippy::too_many_arguments)] // 审计字段数量由业务决定
 pub async fn audit(
     pool: &DbPool,
@@ -88,11 +91,12 @@ pub async fn audit(
     result: &str,
     detail: &str,
     duration: Option<u128>,
+    policy_name: Option<&str>,
 ) {
     let _ = sqlx::query(
         "INSERT INTO infra_automation_audit
-         (id, automation_type, ticket_id, action, result, detail, duration_ms, executor, tenant_id)
-         VALUES (nextval('infra_automation_audit_seq'), $1, $2, $3, $4, $5, $6, 'system', $7)",
+         (id, automation_type, ticket_id, action, result, detail, duration_ms, executor, tenant_id, policy_name)
+         VALUES (nextval('infra_automation_audit_seq'), $1, $2, $3, $4, $5, $6, 'system', $7, $8)",
     )
     .bind(automation_type)
     .bind(ticket_id)
@@ -101,6 +105,7 @@ pub async fn audit(
     .bind(detail)
     .bind(duration.map(|d| d as i32).unwrap_or(0))
     .bind(tenant_id)
+    .bind(policy_name)
     .execute(pool)
     .await;
 }

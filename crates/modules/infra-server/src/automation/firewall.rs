@@ -197,8 +197,9 @@ pub async fn revoke_policy_for_reclaim(
         Some(reclaim_ticket_id),
         "auto_revoke",
         if result.success { "executed" } else { "failed" },
-        &format!("策略 {policy_name}：{}", result.detail),
+        &result.detail,
         None,
+        Some(&policy_name),
     )
     .await;
     info!(policy = %policy_name, success = result.success, "回收联动策略撤除完成");
@@ -228,6 +229,37 @@ mod tests {
         assert_eq!(parse_original_ticket_id("人工创建的回收工单"), None);
         assert_eq!(parse_original_ticket_id("工单 #abc（x）"), None);
     }
+}
+
+/// 对账用：列出设备侧策略组策略（复用 execute_policy 的凭据/适配器链路）。
+pub(crate) async fn list_device_policies(
+    pool: &DbPool,
+    tenant_id: i64,
+    scope_config: &str,
+) -> Result<Vec<Value>, String> {
+    let connection: FirewallConnection = serde_json::from_str(scope_config)
+        .map_err(|e| format!("scope_config JSON 解析失败：{e}"))?;
+    let credential: Option<(String, String)> = sqlx::query_as(
+        "SELECT api_username, api_password FROM infra_automation_credential
+         WHERE tenant_id=$1 AND automation_type='firewall_provision' AND deleted=0
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (username, password) =
+        credential.ok_or_else(|| "防火墙凭据未配置".to_string())?;
+    let adapter = create_adapter(connection, username, password);
+    adapter.list_policies().await
+}
+
+/// 从 scope_config 提取 endpoint（通知文案展示用）。
+pub(crate) fn endpoint_of(scope_config: &str) -> Option<String> {
+    serde_json::from_str::<FirewallConnection>(scope_config)
+        .ok()
+        .map(|c| c.endpoint)
 }
 
 /// 连接测试。

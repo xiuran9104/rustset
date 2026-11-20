@@ -441,6 +441,7 @@ pub(crate) async fn approve_core(
                             "auto_provision",
                             if result.success { "executed" } else { "failed" },
                             &result.detail, Some(elapsed),
+                            Some(&req.policy_name),
                         ).await;
                     }
                 }
@@ -449,7 +450,7 @@ pub(crate) async fn approve_core(
                     crate::automation::audit(
                         &s.pool, tenant.id(), "firewall_provision", Some(id),
                         "auto_provision", "skipped_manual",
-                        "自动化开关关闭或熔断，由网络管理员人工下发", None,
+                        "自动化开关关闭或熔断，由网络管理员人工下发", None, None,
                     ).await;
                 }
             }

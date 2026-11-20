@@ -70,6 +70,7 @@ impl InfraState {
         task::start_worker(self.pool.clone());
         workflow::runner::start(self.clone());
         ticket::start_expiry_scanner(self.pool.clone());
+    automation::reconcile::start(self.pool.clone());
     }
 }
 
