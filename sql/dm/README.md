@@ -13,7 +13,14 @@
 - 0001（34.6 万行 pg_dump）不能直接走 disql include（大文件下静默跳过），
   需按 §4.1.6.3 走拆分导入流水线
 
-## 翻译规则（全部真机证据驱动，17 个单测）
+## 翻译规则（真机证据驱动 + 待真机验证，2026-11-20：25 个单测，评审项 276）
+2026-11-20 新增两条规则（语法标注待达梦真机验证，M3 专项）：
+- 带键 `ON CONFLICT DO NOTHING` → `MERGE INTO … USING (SELECT … FROM DUAL) …
+  WHEN NOT MATCHED`（无显式键时保留原语句并登记评审项，如 0028）
+- `ADD COLUMN IF NOT EXISTS` → 达梦异常块（`PRAGMA EXCEPTION_INIT(
+  duplicate_column, -2115)` + `EXECUTE IMMEDIATE`，错误码待真机核实）
+
+## 历史翻译规则（真机证据驱动）
 | PG 构造 | 达梦处置 |
 |---|---|
 | `jsonb`/`uuid`/`boolean`/`bytea` | TEXT / CHAR(36) / BIT / BLOB（词边界安全） |

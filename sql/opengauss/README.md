@@ -4,15 +4,19 @@
 由 `script/sql-translate --target opengauss` 从 `sql/postgresql/` 翻译产出，
 一致性测试（`flavor_migration_directories_stay_in_sync_with_postgresql`）把关。
 
-## 验证状态（2026-11-06 实测）
+## 验证状态（2026-11-20 实测，openGauss 7.0.0-RC2.B015 容器）
 **已在 openGauss 7.0.0-RC2（容器）端到端验证**：
 - 认证机制实测（修正）：镜像预置 `gaussdb` 远程用户且口令哈希为 **MD5**
   （= `GS_PASSWORD`）——libpq/sqlx 直连即可，无需 gs_guc 改参；初始超户
   `omm` 是 sha256 且仅限本地；`gsql` 客户端永远先协商 sha256，**不能**
   用它探测 md5 认证（会误报 Invalid username/password）
 - 建库必须 `DBCOMPATIBILITY = 'PG'`（默认 A 模式下 `''` 即 NULL，破坏 NOT NULL 语义）
-- 59 个迁移（含 34.6 万行 0001 基线）全部导入成功
+- 74 个迁移（含 34.6 万行 0001 基线）全部导入成功（2026-11-06 为 59 个，
+  0060–0074 于本次补验）
 - 迁移 + 合同测试套件在 og 上全绿（幂等重跑含在内）
+- 本次修复：`UPDATE … WHERE` 中 jsonb 数组 containment 恒为真（真机实测，
+  独立 SELECT 语义正常）——0070 幂等守卫改写为 `::text NOT LIKE`（规则
+  rules.rs (7)，`cargo test -p sql-translate` 固化）
 
 ## 翻译规则（全部由真机兼容矩阵探测驱动）
 | PG 构造 | openGauss 处置 |
