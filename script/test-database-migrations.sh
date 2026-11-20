@@ -102,6 +102,10 @@ start_kingbase() {
   local user="${KINGBASE_USER:-system}"
   local password="${KINGBASE_PASSWORD:-123456}"
   docker volume create "${container}-data" >/dev/null
+  # 上次运行会在卷里留下已初始化的数据目录——initdb 对非空目录直接失败，
+  # 先清空（volume 只是"给入口脚本一份 PG 模式初始化数据"的载体，可随时重建）。
+  docker run --rm -u 0 -v "${container}-data:/opt/kingbase/data" \
+    --entrypoint bash "$image" -c 'rm -rf /opt/kingbase/data/* /opt/kingbase/data/.[!.]* 2>/dev/null; true'
   docker run --rm -u 0 -v "${container}-data:/opt/kingbase/data" \
     --entrypoint bash "$image" -c '
     chown -R kingbase:kingbase /opt/kingbase/data

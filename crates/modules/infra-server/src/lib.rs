@@ -2075,7 +2075,8 @@ async fn automation_config_list(
         "SELECT to_jsonb(c) FROM (
             SELECT id, automation_type, enabled, credential_ref, scope_config,
                    circuit_breaker_threshold, circuit_breaker_count,
-                   circuit_breaker_tripped, last_executed_at, last_result
+                   circuit_breaker_tripped, last_executed_at, last_result,
+                   reconcile_enabled, reconcile_interval_minutes
             FROM infra_automation_config WHERE tenant_id=$1 AND deleted=0
             ORDER BY automation_type
          ) c",
@@ -2100,15 +2101,26 @@ async fn automation_config_update(
     let enabled = crate::i16_field(&payload, "enabled", 0);
     let credential_ref = payload.get("credentialRef").and_then(Value::as_i64);
     let scope_config = payload.get("scopeConfig").and_then(Value::as_str);
+    // 对账字段缺省 = 保持原值（前端开关页总是带全量，脚本调用可只传部分）。
+    let reconcile_enabled = payload
+        .get("reconcileEnabled")
+        .and_then(Value::as_i64)
+        .map(|v| i16::from(v != 0));
+    let reconcile_interval = payload.get("reconcileIntervalMinutes").and_then(Value::as_i64);
     sqlx::query(
         "UPDATE infra_automation_config
-         SET enabled=$2, credential_ref=$3, scope_config=$4, update_time=now()
-         WHERE id=$1 AND tenant_id=$5 AND deleted=0",
+         SET enabled=$2, credential_ref=$3, scope_config=$4,
+             reconcile_enabled=coalesce($5, reconcile_enabled),
+             reconcile_interval_minutes=coalesce($6, reconcile_interval_minutes),
+             update_time=now()
+         WHERE id=$1 AND tenant_id=$7 AND deleted=0",
     )
     .bind(config_id)
     .bind(enabled)
     .bind(credential_ref)
     .bind(scope_config)
+    .bind(reconcile_enabled)
+    .bind(reconcile_interval)
     .bind(tenant.id())
     .execute(&state.pool)
     .await

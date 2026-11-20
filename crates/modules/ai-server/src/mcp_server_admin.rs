@@ -23,29 +23,9 @@ use sqlx::Row;
 
 use rustset_framework_database::BindIn;
 
-use crate::{AiState, mcp_client, require};
-
-fn seal_secret(value: &str) -> String {
-    // 统一密码服务入口（信创方案 §4.4.2，同 infra-server 模式）：
-    // 主密钥就绪时写 v3 认证密文，否则 v2 兼容；已封存/空值原样返回。
-    match rustset_framework_gm::secrets::SealingSecrets::from_env() {
-        Ok(provider) => provider.seal(value),
-        Err(error) => {
-            tracing::warn!(%error, "sealing provider unavailable; storing mcp token unsealed");
-            value.to_owned()
-        }
-    }
-}
-
-pub(crate) fn open_secret(sealed: &str) -> String {
-    match rustset_framework_gm::secrets::SealingSecrets::from_env() {
-        Ok(provider) => provider.open(sealed),
-        Err(error) => {
-            tracing::warn!(%error, "sealing provider unavailable; cannot open mcp token");
-            String::new()
-        }
-    }
-}
+use crate::{AiState, require};
+use rustset_ai_core::mcp_client;
+use rustset_ai_core::secrets::{open_secret, seal_secret};
 
 pub fn routes() -> ApiRouter<AiState> {
     ApiRouter::new()

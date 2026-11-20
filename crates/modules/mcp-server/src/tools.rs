@@ -331,7 +331,7 @@ pub static TOOLS: &[ToolDef] = &[
         }),
         handler: |ctx, args| {
             Box::pin(async move {
-                let models = rustset_ai_server::enabled_models(
+                let models = rustset_ai_core::enabled_models(
                     ctx.pool,
                     args.get("type").and_then(Value::as_str),
                 )
@@ -381,12 +381,12 @@ pub static TOOLS: &[ToolDef] = &[
                     .filter(|id| *id > 0);
                 let use_context = args.get("useContext").and_then(Value::as_bool);
                 let request = match conversation_id {
-                    Some(id) => rustset_ai_server::chat::SendRequest::with_conversation(
+                    Some(id) => rustset_ai_core::chat::SendRequest::with_conversation(
                         id, content, use_context,
                     ),
-                    None => rustset_ai_server::chat::SendRequest::auto(content, use_context),
+                    None => rustset_ai_core::chat::SendRequest::auto(content, use_context),
                 };
-                rustset_ai_server::chat::dispatch_send(ctx.ai, ctx.user, &request).await
+                rustset_ai_core::chat::dispatch_send(&ctx.pool, &ctx.ai.factory(), ctx.user, &request).await
             })
         },
     },

@@ -21,6 +21,8 @@ interface AutomationConfig {
   id: number;
   last_executed_at?: string;
   last_result?: string;
+  reconcile_enabled?: number;
+  reconcile_interval_minutes?: number;
   scope_config?: null | string;
 }
 
@@ -71,6 +73,7 @@ const [ConfigGrid, configGridApi] = useVbenVxeGrid({
     columns: [
       { field: 'automation_type', title: '自动化类型', width: 180, slots: { default: 'type' } },
       { field: 'enabled', title: '开关', width: 100, slots: { default: 'enabled' } },
+      { field: 'reconcile', title: '策略对账', width: 100, slots: { default: 'reconcile' } },
       { field: 'circuit', title: '熔断状态', width: 140, slots: { default: 'circuit' } },
       { field: 'circuit_breaker_count', title: '连续失败', width: 90 },
       { field: 'circuit_breaker_threshold', title: '失败阈值', width: 90 },
@@ -143,6 +146,22 @@ async function toggle(record: any, checked: boolean) {
     });
     message.success(
       `${typeLabels[record.automation_type] || record.automation_type} 已${checked ? '开启' : '关闭'}`,
+    );
+    configGridApi.query();
+  } catch {
+    message.error('更新失败');
+  }
+}
+
+/** 对账开关独立于执行开关（仅防火墙行有意义；dry_run 模式下设备侧恒为空集）。 */
+async function toggleReconcile(record: any, checked: boolean) {
+  try {
+    await requestClient.put('/infra/automation-config/update', {
+      id: record.id,
+      reconcileEnabled: checked,
+    });
+    message.success(
+      `${typeLabels[record.automation_type] || record.automation_type} 策略对账已${checked ? '开启' : '关闭'}`,
     );
     configGridApi.query();
   } catch {
@@ -289,6 +308,14 @@ function scopeTitle() {
               checked-children="开"
               un-checked-children="关"
               @change="(v: any) => toggle(row, v)"
+            />
+          </template>
+          <template #reconcile="{ row }">
+            <a-switch
+              :checked="row.reconcile_enabled === 1"
+              checked-children="开"
+              un-checked-children="关"
+              @change="(v: any) => toggleReconcile(row, v)"
             />
           </template>
           <template #circuit="{ row }">

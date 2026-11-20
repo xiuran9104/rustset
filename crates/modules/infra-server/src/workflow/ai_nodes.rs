@@ -55,7 +55,7 @@ pub(crate) async fn execute_llm(
         max_tokens,
     };
 
-    let factory = rustset_ai_server::AiModelFactory::new(pool.clone());
+    let factory = rustset_ai_core::AiModelFactory::new(pool.clone());
     let response = factory
         .chat(model_id, request)
         .await
@@ -112,9 +112,9 @@ pub(crate) async fn execute_knowledge(
 
     // retrieve_with 只依赖 pool+factory——AiState::new 会 spawn
     // media/midjourney 后台轮询任务，每步骤调用会泄漏，勿再引入。
-    let factory = rustset_ai_server::AiModelFactory::new(pool.clone());
+    let factory = rustset_ai_core::AiModelFactory::new(pool.clone());
     let segments =
-        rustset_ai_server::knowledge::retrieve_with(pool, &factory, &knowledge_ids, &query)
+        rustset_ai_core::knowledge::retrieve_with(pool, &factory, &knowledge_ids, &query)
             .await
             .map_err(|e| format!("知识检索失败：{}", e.message()))?;
 
@@ -231,7 +231,7 @@ pub(crate) async fn execute_agent(
     let system = interpolate(&system_prompt, payload, context);
     let user_msg = interpolate(user_prompt, payload, context);
 
-    let factory = rustset_ai_server::AiModelFactory::new(pool.clone());
+    let factory = rustset_ai_core::AiModelFactory::new(pool.clone());
 
     // 无工具时退化为普通 LLM 调用
     if tool_ids.is_empty() {
@@ -253,7 +253,7 @@ pub(crate) async fn execute_agent(
     }
 
     // 有工具：agentic loop
-    let tools = rustset_ai_server::tools::load_definitions(pool, &tool_ids).await
+    let tools = rustset_ai_core::tools::load_definitions(pool, &tool_ids).await
         .map_err(|e| e.message().to_string())?;
     let allowed_names: Vec<String> = tools
         .iter()
@@ -311,7 +311,7 @@ pub(crate) async fn execute_agent(
             let args: Value = serde_json::from_str(args_str)
                 .map_err(|_| "Agent 工具参数不是合法 JSON".to_string())?;
 
-            let output = rustset_ai_server::tools::execute(pool, user, name, &args)
+            let output = rustset_ai_core::tools::execute(pool, user, name, &args)
                 .await
                 .unwrap_or_else(|e| format!("工具执行失败：{e}"));
             if !tools_used.contains(&name.to_string()) {

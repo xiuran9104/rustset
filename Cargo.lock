@@ -2694,6 +2694,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustset-ai-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "reqwest",
+ "rustset-ai-api",
+ "rustset-framework-database",
+ "rustset-framework-gm",
+ "rustset-framework-security",
+ "rustset-framework-tenant",
+ "rustset-framework-web",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rustset-ai-server"
 version = "0.1.0"
 dependencies = [
@@ -2706,6 +2729,7 @@ dependencies = [
  "http-body-util",
  "reqwest",
  "rustset-ai-api",
+ "rustset-ai-core",
  "rustset-framework-common",
  "rustset-framework-database",
  "rustset-framework-gm",
@@ -2927,7 +2951,7 @@ dependencies = [
  "reqwest",
  "rust_xlsxwriter",
  "rustset-ai-api",
- "rustset-ai-server",
+ "rustset-ai-core",
  "rustset-cmdb-api",
  "rustset-framework-common",
  "rustset-framework-database",
@@ -2956,6 +2980,7 @@ dependencies = [
  "axum",
  "futures-util",
  "http-body-util",
+ "rustset-ai-core",
  "rustset-ai-server",
  "rustset-cmdb-server",
  "rustset-framework-common",

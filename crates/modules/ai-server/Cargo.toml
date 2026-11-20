@@ -16,6 +16,7 @@ chrono.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 rustset-ai-api.workspace = true
+rustset-ai-core.workspace = true
 rustset-framework-common.workspace = true
 rustset-framework-database.workspace = true
 rustset-framework-gm.workspace = true

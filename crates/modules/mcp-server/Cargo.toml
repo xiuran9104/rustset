@@ -9,6 +9,7 @@ repository.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 rustset-ai-server.workspace = true
+rustset-ai-core.workspace = true
 rustset-cmdb-server.workspace = true
 rustset-framework-common.workspace = true
 rustset-framework-database.workspace = true

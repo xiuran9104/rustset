@@ -1,4 +1,5 @@
-use crate::{AiModelFactory, AiState};
+use rustset_ai_core::AiModelFactory;
+use crate::AiState;
 use aide::axum::ApiRouter;
 use aide::axum::routing::post;
 use axum::{Json, extract::State};

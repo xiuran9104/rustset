@@ -1,0 +1,29 @@
+[package]
+name = "rustset-ai-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rustset-ai-api.workspace = true
+rustset-framework-database.workspace = true
+rustset-framework-gm.workspace = true
+rustset-framework-security.workspace = true
+rustset-framework-tenant.workspace = true
+rustset-framework-web.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+# secrets.rs 的 seal/open 失败路径需要 tracing::warn!（如实补充的依赖）
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

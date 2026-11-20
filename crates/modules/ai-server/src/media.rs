@@ -1,4 +1,5 @@
-use crate::{AiModelFactory, AiState, require};
+use rustset_ai_core::AiModelFactory;
+use crate::{AiState, require};
 use aide::axum::ApiRouter;
 use aide::axum::routing::{delete, get, post, put};
 use axum::{

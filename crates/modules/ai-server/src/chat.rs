@@ -7,7 +7,7 @@ use axum::{
     http::{Response, header},
 };
 use futures_util::stream;
-use rustset_ai_api::{ChatMessage, ChatRequest, ChatResponse};
+use rustset_ai_core::chat::{SendRequest, dispatch_send, generate, load_request};
 use rustset_framework_common::ApiResponse;
 use rustset_framework_security::CurrentUser;
 use rustset_framework_web::AppError;
@@ -94,44 +94,6 @@ struct PageQuery {
     user_id: Option<String>,
     title: Option<String>,
     conversation_id: Option<i64>,
-}
-#[derive(Deserialize, Clone, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SendRequest {
-    conversation_id: i64,
-    content: String,
-    use_context: Option<bool>,
-    use_search: Option<bool>,
-    #[serde(default)]
-    attachment_urls: Vec<String>,
-}
-
-impl SendRequest {
-    /// MCP 等外部调用入口：不指定对话（conversationId=0 表示自动创建）。
-    pub fn auto(content: String, use_context: Option<bool>) -> Self {
-        Self {
-            conversation_id: 0,
-            content,
-            use_context,
-            use_search: None,
-            attachment_urls: Vec::new(),
-        }
-    }
-
-    /// MCP 等外部调用入口：指定已有对话。
-    pub fn with_conversation(
-        conversation_id: i64,
-        content: String,
-        use_context: Option<bool>,
-    ) -> Self {
-        Self {
-            conversation_id,
-            content,
-            use_context,
-            use_search: None,
-            attachment_urls: Vec::new(),
-        }
-    }
 }
 
 async fn create_conversation(
@@ -272,255 +234,13 @@ async fn messages(
     Ok(Json(ApiResponse::new(rows.iter().map(message).collect())))
 }
 
-async fn load_request(
-    state: &AiState,
-    user: &CurrentUser,
-    v: &SendRequest,
-) -> Result<(i64, i64, ChatRequest, Value, Vec<i64>), AppError> {
-    if v.content.trim().is_empty() {
-        return Err(AppError::bad_request("聊天内容不能为空"));
-    }
-    let c=sqlx::query("SELECT model_id,temperature,max_tokens,max_contexts,system_message,tool_ids,knowledge_ids FROM ai.chat_conversations WHERE id=$1 AND user_id=$2").bind(v.conversation_id).bind(&user.user_id).fetch_optional(&state.pool).await.map_err(|_|AppError::internal("读取对话失败"))?.ok_or_else(||AppError::not_found("对话不存在"))?;
-    let send_id = id();
-    let receive_id = send_id + 1;
-    let time = now();
-    let model_id: i64 = c.get("model_id");
-    sqlx::query("INSERT INTO ai.chat_messages(id,conversation_id,user_id,type,model_id,content,attachment_urls,create_time) VALUES($1,$2,$3,'user',$4,$5,$6,$7),($8,$2,$3,'assistant',$4,'','{}',$7)").bind(send_id).bind(v.conversation_id).bind(&user.user_id).bind(model_id).bind(&v.content).bind(&v.attachment_urls).bind(time).bind(receive_id).execute(&state.pool).await.map_err(|_|AppError::internal("保存消息失败"))?;
-    let mut list = Vec::new();
-    if let Some(system) = c
-        .get::<Option<String>, _>("system_message")
-        .filter(|x| !x.is_empty())
-    {
-        list.push(ChatMessage {
-            role: "system".into(),
-            content: system,
-        })
-    }
-    if v.use_context.unwrap_or(true) {
-        let max = c.get::<i32, _>("max_contexts").max(0) as i64;
-        let rows=sqlx::query("SELECT type,content FROM ai.chat_messages WHERE conversation_id=$1 AND id<$2 AND type IN ('user','assistant') ORDER BY id DESC LIMIT $3").bind(v.conversation_id).bind(send_id).bind(max).fetch_all(&state.pool).await.map_err(|_|AppError::internal("读取上下文失败"))?;
-        for row in rows.into_iter().rev() {
-            list.push(ChatMessage {
-                role: row.get("type"),
-                content: row.get("content"),
-            })
-        }
-    }
-    let knowledge_ids = c.get::<Vec<i64>, _>("knowledge_ids");
-    if v.use_search.unwrap_or(true) && !knowledge_ids.is_empty() {
-        let segments = crate::knowledge::retrieve(state, &knowledge_ids, &v.content).await?;
-        if !segments.is_empty() {
-            let segment_ids = segments
-                .iter()
-                .filter_map(|item| item["id"].as_i64())
-                .collect::<Vec<_>>();
-            let context = segments
-                .iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    format!(
-                        "[知识片段 {}｜{}]\n{}",
-                        index + 1,
-                        item["documentName"].as_str().unwrap_or("未知文档"),
-                        item["content"].as_str().unwrap_or("")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            list.push(ChatMessage { role: "system".into(), content: format!("以下是与用户问题相关的知识库资料。请优先依据资料回答；资料不足时明确说明，不要编造。\n\n{context}") });
-            sqlx::query("UPDATE ai.chat_messages SET segment_ids=$2 WHERE id=$1")
-                .bind(receive_id)
-                .bind(segment_ids)
-                .execute(&state.pool)
-                .await
-                .map_err(|_| AppError::internal("保存知识引用失败"))?;
-        }
-    }
-    list.push(ChatMessage {
-        role: "user".into(),
-        content: v.content.clone(),
-    });
-    let send = json!({"id":send_id,"conversationId":v.conversation_id,"type":"user","userId":user.user_id,"modelId":model_id,"content":v.content,"attachmentUrls":v.attachment_urls,"createTime":time});
-    Ok((
-        model_id,
-        receive_id,
-        ChatRequest {
-            model: String::new(),
-            messages: list,
-            temperature: Some(c.get("temperature")),
-            max_tokens: Some(c.get::<i32, _>("max_tokens") as u32),
-        },
-        send,
-        c.get("tool_ids"),
-    ))
-}
-async fn generate(
-    state: &AiState,
-    user: &CurrentUser,
-    model_id: i64,
-    request: ChatRequest,
-    tool_ids: &[i64],
-) -> Result<(ChatResponse, Value), AppError> {
-    let tools = crate::tools::load_definitions(&state.pool, tool_ids).await?;
-    if tools.is_empty() {
-        return state
-            .factory
-            .chat(model_id, request)
-            .await
-            .map(|r| (r, json!([])));
-    }
-    let allowed = tools
-        .iter()
-        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    let mut messages = request
-        .messages
-        .iter()
-        .map(|m| json!({"role":m.role,"content":m.content}))
-        .collect::<Vec<_>>();
-    let mut records = Vec::new();
-    for _ in 0..5 {
-        let raw = state
-            .factory
-            .chat_tools(
-                model_id,
-                messages.clone(),
-                tools.clone(),
-                request.temperature,
-                request.max_tokens,
-            )
-            .await?;
-        let message = raw
-            .pointer("/choices/0/message")
-            .cloned()
-            .ok_or_else(|| AppError::bad_request("模型工具响应缺少 message"))?;
-        let calls = message
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if calls.is_empty() {
-            let content = message
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if content.is_empty() {
-                return Err(AppError::bad_request("模型工具响应缺少文本"));
-            }
-            return Ok((
-                ChatResponse {
-                    content,
-                    reasoning: message
-                        .get("reasoning_content")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    usage: raw.get("usage").cloned().unwrap_or_else(|| json!({})),
-                },
-                json!(records),
-            ));
-        }
-        messages.push(message);
-        for call in calls {
-            let call_id = call
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| AppError::bad_request("tool_call 缺少 id"))?;
-            let name = call
-                .pointer("/function/name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| AppError::bad_request("tool_call 缺少名称"))?;
-            if !allowed.iter().any(|x| x == name) {
-                return Err(AppError::forbidden("模型请求了未绑定的工具"));
-            }
-            let arguments = call
-                .pointer("/function/arguments")
-                .and_then(Value::as_str)
-                .unwrap_or("{}");
-            let args: Value = serde_json::from_str(arguments)
-                .map_err(|_| AppError::bad_request("工具参数不是合法 JSON"))?;
-            let output = crate::tools::execute(&state.pool, user, name, &args)
-                .await
-                .map_err(AppError::bad_request)?;
-            records.push(json!({"id":call_id,"name":name,"arguments":args,"output":output}));
-            messages.push(json!({"role":"tool","tool_call_id":call_id,"content":output}));
-        }
-    }
-    Err(AppError::bad_request("工具调用超过最大循环次数"))
-}
-/// 为外部调用（MCP）创建一个默认对话：首个启用的 chat 模型 + 默认参数。
-async fn create_default_conversation(
-    state: &AiState,
-    user: &CurrentUser,
-    title: &str,
-) -> Result<i64, AppError> {
-    let model_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM ai.model_configs WHERE type='chat' AND status=0 ORDER BY id LIMIT 1",
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|_| AppError::internal("读取聊天模型失败"))?
-    .ok_or_else(|| AppError::bad_request("请先配置启用的聊天模型"))?;
-    let conversation_id = id();
-    sqlx::query("INSERT INTO ai.chat_conversations(id,user_id,title,pinned,role_id,model_id,temperature,max_tokens,max_contexts,system_message,tool_ids,knowledge_ids,create_time,update_time) VALUES($1,$2,$3,false,NULL,$4,0.7,4096,20,NULL,'{}','{}',$5,$5)")
-        .bind(conversation_id)
-        .bind(&user.user_id)
-        .bind(title)
-        .bind(model_id)
-        .bind(now())
-        .execute(&state.pool)
-        .await
-        .map_err(|_| AppError::internal("创建对话失败"))?;
-    Ok(conversation_id)
-}
-
-/// 非流式发送：落库消息 → 生成 → 落库回复，返回 send/receive JSON。
-/// HTTP 处理器与 mcp-server 工具共用；conversationId<=0 时自动创建新对话。
-pub async fn dispatch_send(
-    state: &AiState,
-    user: &CurrentUser,
-    request: &SendRequest,
-) -> Result<Value, AppError> {
-    let conversation_id = if request.conversation_id > 0 {
-        request.conversation_id
-    } else {
-        let title: String = request
-            .content
-            .chars()
-            .take(20)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect();
-        create_default_conversation(state, user, &format!("MCP: {title}")).await?
-    };
-    let v = SendRequest {
-        conversation_id,
-        ..request.clone()
-    };
-    let (model_id, receive_id, chat_request, send, tool_ids) =
-        load_request(state, user, &v).await?;
-    let (result, tool_calls) = generate(state, user, model_id, chat_request, &tool_ids).await?;
-    sqlx::query(
-        "UPDATE ai.chat_messages SET content=$2,reasoning_content=$3,tool_calls=$4 WHERE id=$1",
-    )
-    .bind(receive_id)
-    .bind(&result.content)
-    .bind(&result.reasoning)
-    .bind(tool_calls)
-    .execute(&state.pool)
-    .await
-    .map_err(|_| AppError::internal("保存回复失败"))?;
-    Ok(json!({"send":send,"receive":{"id":receive_id,"conversationId":conversation_id,"type":"assistant","modelId":model_id,"content":result.content,"reasoningContent":result.reasoning}}))
-}
-
 async fn send(
     user: CurrentUser,
     State(state): State<AiState>,
     Json(v): Json<SendRequest>,
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
     Ok(Json(ApiResponse::new(
-        dispatch_send(&state, &user, &v).await?,
+        dispatch_send(&state.pool, &state.factory(), &user, &v).await?,
     )))
 }
 
@@ -529,19 +249,19 @@ async fn send_stream(
     State(state): State<AiState>,
     Json(v): Json<SendRequest>,
 ) -> Result<Response<Body>, AppError> {
-    let (model_id, receive_id, request, send, tool_ids) = load_request(&state, &user, &v).await?;
+    let (model_id, receive_id, request, send, tool_ids) =
+        load_request(&state.pool, &state.factory(), &user, &v).await?;
     let conversation_id = v.conversation_id;
     let (tx, rx) = mpsc::channel::<Result<String, std::convert::Infallible>>(32);
     let pool = state.pool.clone();
-    let factory = state.factory.clone();
-    let state_for_tools = state.clone();
+    let factory = state.factory();
     tokio::spawn(async move {
         let send_for_chunks = send.clone();
         let tx_chunks = tx.clone();
         let result = if tool_ids.is_empty() {
             factory.chat_stream(model_id,request,move|delta|{let tx=tx_chunks.clone();let send=send_for_chunks.clone();async move{let payload=json!({"code":0,"data":{"send":send,"receive":{"id":receive_id,"conversationId":conversation_id,"type":"assistant","modelId":model_id,"content":delta,"reasoningContent":null}},"msg":""});tx.send(Ok(format!("data: {}\n\n",payload))).await.map_err(|_|"客户端已断开".to_string())}}).await.map(|r|(r,json!([])))
         } else {
-            generate(&state_for_tools, &user, model_id, request, &tool_ids).await
+            generate(&pool, &factory, &user, model_id, request, &tool_ids).await
         };
         match result {
             Ok((response, tool_calls)) => {

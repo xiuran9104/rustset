@@ -4,18 +4,11 @@ pub mod chat;
 pub mod knowledge;
 pub mod tools;
 pub mod agent_preset;
-mod mcp_client;
 mod mcp_server_admin;
 mod chat_role;
-mod factory;
-mod http;
 mod media;
 mod midjourney;
-mod provider;
-mod vector;
 mod write;
-
-pub use factory::AiModelFactory;
 
 use aide::axum::ApiRouter;
 use aide::axum::routing::{delete, get, post, put};
@@ -28,9 +21,10 @@ use rustset_ai_api::{
     AiModelType, AiPlatform, ChatMessage, ChatRequest, EmbeddingRequest, ImageRequest, ModelConfig,
     SpeechRequest,
 };
+use rustset_ai_core::{enabled_models, normalize_type, require, row_model};
 use rustset_framework_common::ApiResponse;
 use rustset_framework_database::DbPool;
-use rustset_framework_security::{CurrentUser, Permission, TokenService, authenticate};
+use rustset_framework_security::{CurrentUser, TokenService, authenticate};
 use rustset_framework_web::AppError;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -41,11 +35,11 @@ use sqlx::Row;
 pub struct AiState {
     pool: DbPool,
     tokens: TokenService,
-    factory: AiModelFactory,
+    factory: rustset_ai_core::AiModelFactory,
 }
 impl AiState {
     pub fn new(pool: DbPool, tokens: TokenService) -> Self {
-        let factory = AiModelFactory::new(pool.clone());
+        let factory = rustset_ai_core::AiModelFactory::new(pool.clone());
         media::spawn_music_sync(pool.clone(), factory.clone());
         midjourney::spawn_sync(pool.clone(), factory.clone());
         Self {
@@ -54,16 +48,8 @@ impl AiState {
             tokens,
         }
     }
-    pub fn factory(&self) -> AiModelFactory {
+    pub fn factory(&self) -> rustset_ai_core::AiModelFactory {
         self.factory.clone()
-    }
-}
-fn require(user: &CurrentUser, code: &str) -> Result<(), AppError> {
-    let permission = Permission::new(code).map_err(|_| AppError::internal("invalid policy"))?;
-    if user.can(&permission) {
-        Ok(())
-    } else {
-        Err(AppError::forbidden("permission denied"))
     }
 }
 
@@ -103,19 +89,6 @@ struct PageQuery {
     type_: Option<String>,
     status: Option<i32>,
 }
-fn normalize_type(value: &str) -> Option<&'static str> {
-    match value {
-        "1" | "chat" => Some("chat"),
-        "2" | "image" => Some("image"),
-        "3" | "speech" => Some("speech"),
-        "4" | "video" => Some("video"),
-        "5" | "embedding" => Some("embedding"),
-        "6" | "rerank" => Some("rerank"),
-        "transcription" => Some("transcription"),
-        "music" => Some("music"),
-        _ => None,
-    }
-}
 async fn page(
     user: CurrentUser,
     State(state): State<AiState>,
@@ -143,35 +116,6 @@ async fn simple_list(
     require(&user, "ai:model:query")?;
     let rows = enabled_models(&state.pool, query.type_.as_deref()).await?;
     Ok(Json(ApiResponse::new(rows)))
-}
-
-/// 启用中的模型列表（HTTP 处理器与 mcp-server 工具共用）。
-/// 注意：返回值含 api_key 明文，仅供服务端使用；对外输出前必须过滤。
-pub async fn enabled_models(
-    pool: &rustset_framework_database::DbPool,
-    type_filter_raw: Option<&str>,
-) -> Result<Vec<ModelConfig>, AppError> {
-    let type_filter = type_filter_raw.and_then(normalize_type);
-    let rows = sqlx::query("SELECT id,name,key,platform,type,model,api_key,url,status,config FROM ai.model_configs WHERE status=0 AND ($1::text IS NULL OR type=$1) ORDER BY name,id")
-        .bind(type_filter)
-        .fetch_all(pool)
-        .await
-        .map_err(|_| AppError::internal("failed to list AI models"))?;
-    Ok(rows.into_iter().map(row_model).collect())
-}
-fn row_model(row: sqlx::postgres::PgRow) -> ModelConfig {
-    ModelConfig {
-        id: row.get("id"),
-        name: row.get("name"),
-        key: row.get("key"),
-        platform: row.get("platform"),
-        type_: row.get("type"),
-        model: row.get("model"),
-        api_key: row.get("api_key"),
-        url: row.get("url"),
-        status: row.get("status"),
-        config: row.get("config"),
-    }
 }
 #[derive(Deserialize, JsonSchema)]
 struct IdQuery {
@@ -353,7 +297,7 @@ async fn discover_models(
     if request.url.trim().is_empty() {
         return Err(AppError::bad_request("API 地址不能为空"));
     }
-    let client = http::probe();
+    let client = rustset_ai_core::http::probe();
     let response = if platform == AiPlatform::Gemini {
         client
             .get(format!("{}/models", request.url.trim_end_matches('/')))
