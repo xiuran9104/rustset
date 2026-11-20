@@ -119,14 +119,25 @@ impl SdfSimProvider {
         _iv: &[u8; 16],
         plain: &[u8],
     ) -> Result<Vec<u8>, SdfError> {
-        let key_string = self.handle_key_string(handle)?;
+        // 句柄校验与计数在同一临界区（原子）：此前校验（handle_key_string）
+        // 与计数分两次加锁，间隙内 destroy_key 可穿插——运算用已销毁句柄
+        // 完成、计数错乱。密钥材料捕获后释放锁再做密码运算（持锁运算
+        // 会放大争用；运算中销毁句柄让在途操作完成的语义与真硬件一致）。
+        let key_string = {
+            let mut state = self
+                .inner
+                .lock()
+                .map_err(|_| SdfError::Poisoned("encrypt_by_handle".into()))?;
+            let key = state
+                .handles
+                .get(&handle)
+                .ok_or(SdfError::InvalidHandle(handle))?;
+            let key_string: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            state.encrypt_calls += 1;
+            key_string
+        };
         let cipher = crate::sm4_seal(&String::from_utf8_lossy(plain), &key_string)
             .map_err(|error| SdfError::Crypt(error.0))?;
-        let mut state = self
-            .inner
-            .lock()
-            .map_err(|_| SdfError::Poisoned("encrypt_by_handle".into()))?;
-        state.encrypt_calls += 1;
         Ok(cipher.into_bytes())
     }
 
@@ -137,14 +148,22 @@ impl SdfSimProvider {
         _iv: &[u8; 16],
         cipher: &[u8],
     ) -> Result<Vec<u8>, SdfError> {
-        let key_string = self.handle_key_string(handle)?;
+        // 同 encrypt_by_handle：校验+计数单临界区，运算在锁外。
+        let key_string = {
+            let mut state = self
+                .inner
+                .lock()
+                .map_err(|_| SdfError::Poisoned("decrypt_by_handle".into()))?;
+            let key = state
+                .handles
+                .get(&handle)
+                .ok_or(SdfError::InvalidHandle(handle))?;
+            let key_string: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            state.decrypt_calls += 1;
+            key_string
+        };
         let opened = crate::sm4_open(&String::from_utf8_lossy(cipher), &key_string)
             .map_err(|error| SdfError::Crypt(error.0))?;
-        let mut state = self
-            .inner
-            .lock()
-            .map_err(|_| SdfError::Poisoned("decrypt_by_handle".into()))?;
-        state.decrypt_calls += 1;
         Ok(opened.into_bytes())
     }
 
@@ -158,17 +177,6 @@ impl SdfSimProvider {
         }
     }
 
-    fn handle_key_string(&self, handle: SdfHandle) -> Result<String, SdfError> {
-        let state = self
-            .inner
-            .lock()
-            .map_err(|_| SdfError::Poisoned("handle_key_string".into()))?;
-        let key = state
-            .handles
-            .get(&handle)
-            .ok_or(SdfError::InvalidHandle(handle))?;
-        Ok(key.iter().map(|byte| format!("{byte:02x}")).collect())
-    }
 }
 
 impl RandomProvider for SdfSimProvider {
