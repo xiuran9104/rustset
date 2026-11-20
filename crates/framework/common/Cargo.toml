@@ -6,6 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rust_xlsxwriter.workspace = true
+serde_json.workspace = true
 csv.workspace = true
 anyhow.workspace = true
 axum.workspace = true

@@ -1,5 +1,7 @@
-use axum::{body::Body, extract::State, response::Response};
-use rust_xlsxwriter::Workbook;
+use axum::{extract::State, response::Response};
+use rustset_framework_common::excel::{
+    ExportSpec, snake_object_to_camel, workbook_response,
+};
 use rustset_framework_web::AppError;
 use serde_json::Value;
 
@@ -33,19 +35,15 @@ async fn export_kind(state: InfraState, kind: &str) -> Result<Response, AppError
         .map(snake_object_to_camel)
         .collect::<Vec<_>>();
     workbook_response(spec.filename, spec.sheet_name, spec.columns, &rows)
-}
-
-struct ExportSpec {
-    table: &'static str,
-    filename: &'static str,
-    sheet_name: &'static str,
-    columns: &'static [(&'static str, &'static str)],
+        .map_err(AppError::internal)
 }
 
 fn export_spec(kind: &str) -> Option<ExportSpec> {
     let spec = match kind {
         "config" => ExportSpec {
+            permission: None,
             table: "infra_config",
+            tenant_scoped: false,
             filename: "infra-config.xlsx",
             sheet_name: "参数配置",
             columns: &[
@@ -61,7 +59,9 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             ],
         },
         "job" => ExportSpec {
+            permission: None,
             table: "infra_job",
+            tenant_scoped: false,
             filename: "infra-job.xlsx",
             sheet_name: "定时任务",
             columns: &[
@@ -78,7 +78,9 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             ],
         },
         "job_log" => ExportSpec {
+            permission: None,
             table: "infra_job_log",
+            tenant_scoped: false,
             filename: "infra-job-log.xlsx",
             sheet_name: "任务日志",
             columns: &[
@@ -96,7 +98,9 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             ],
         },
         "api_access_log" => ExportSpec {
+            permission: None,
             table: "infra_api_access_log",
+            tenant_scoped: false,
             filename: "infra-api-access-log.xlsx",
             sheet_name: "API 访问日志",
             columns: &[
@@ -116,7 +120,9 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             ],
         },
         "api_error_log" => ExportSpec {
+            permission: None,
             table: "infra_api_error_log",
+            tenant_scoped: false,
             filename: "infra-api-error-log.xlsx",
             sheet_name: "API 错误日志",
             columns: &[
@@ -138,99 +144,4 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
         _ => return None,
     };
     Some(spec)
-}
-
-fn workbook_response(
-    filename: &str,
-    sheet_name: &str,
-    columns: &[(&str, &str)],
-    rows: &[Value],
-) -> Result<Response, AppError> {
-    let mut workbook = Workbook::new();
-    let worksheet = workbook.add_worksheet();
-    worksheet.set_name(sheet_name).ok();
-    for (col, (_, title)) in columns.iter().enumerate() {
-        worksheet
-            .write_string(0, col as u16, *title)
-            .map_err(|_| AppError::internal("failed to write excel header"))?;
-    }
-    for (row_index, row) in rows.iter().enumerate() {
-        for (col_index, (key, _)) in columns.iter().enumerate() {
-            worksheet
-                .write_string(
-                    (row_index + 1) as u32,
-                    col_index as u16,
-                    value_string(row.get(*key)),
-                )
-                .map_err(|_| AppError::internal("failed to write excel row"))?;
-        }
-    }
-    let bytes = workbook
-        .save_to_buffer()
-        .map_err(|_| AppError::internal("failed to build excel"))?;
-    Response::builder()
-        .header(
-            "content-type",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-        .header(
-            "content-disposition",
-            format!("attachment; filename=\"{filename}\""),
-        )
-        .body(Body::from(bytes))
-        .map_err(|_| AppError::internal("failed to build download"))
-}
-
-fn snake_object_to_camel(value: Value) -> Value {
-    let Value::Object(object) = value else {
-        return value;
-    };
-    Value::Object(
-        object
-            .into_iter()
-            .filter(|(key, _)| key != "deleted")
-            .map(|(key, value)| (snake_to_camel(&key), parse_jsonish_value(value)))
-            .collect(),
-    )
-}
-
-fn snake_to_camel(value: &str) -> String {
-    let mut output = String::new();
-    let mut uppercase = false;
-    for character in value.chars() {
-        if character == '_' {
-            uppercase = true;
-        } else if uppercase {
-            output.push(character.to_ascii_uppercase());
-            uppercase = false;
-        } else {
-            output.push(character);
-        }
-    }
-    output
-}
-
-fn parse_jsonish_value(value: Value) -> Value {
-    let Value::String(text) = &value else {
-        return value;
-    };
-    if !(text.starts_with('{') || text.starts_with('[')) {
-        return value;
-    }
-    serde_json::from_str(text).unwrap_or(value)
-}
-
-fn value_string(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::Null) | None => String::new(),
-        Some(Value::String(value)) => value.clone(),
-        Some(Value::Number(value)) => value.to_string(),
-        Some(Value::Bool(value)) => value.to_string(),
-        Some(Value::Array(value)) => value
-            .iter()
-            .map(|value| value_string(Some(value)))
-            .collect::<Vec<_>>()
-            .join(","),
-        Some(Value::Object(_)) => value.unwrap().to_string(),
-    }
 }

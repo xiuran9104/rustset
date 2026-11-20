@@ -11,3 +11,4 @@ pub use server::serve;
 pub use telemetry::init_tracing;
 
 pub mod csv;
+pub mod excel;

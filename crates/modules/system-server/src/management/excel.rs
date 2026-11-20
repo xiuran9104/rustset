@@ -2,13 +2,14 @@ use std::io::Cursor;
 
 use axum::{
     Json,
-    body::Body,
     extract::{Multipart, State},
     response::Response,
 };
 use calamine::{Data, Reader, open_workbook_auto_from_rs};
-use rust_xlsxwriter::Workbook;
 use rustset_framework_common::ApiResponse;
+use rustset_framework_common::excel::{
+    ExportSpec, snake_object_to_camel, workbook_response,
+};
 use rustset_framework_security::CurrentUser;
 use rustset_framework_web::AppError;
 use serde_json::{Value, json};
@@ -56,6 +57,7 @@ pub async fn user_export(
         ],
         &rows,
     )
+    .map_err(AppError::internal)
 }
 
 pub async fn user_import_template() -> Result<Response, AppError> {
@@ -65,6 +67,7 @@ pub async fn user_import_template() -> Result<Response, AppError> {
         USER_IMPORT_COLUMNS,
         &[],
     )
+    .map_err(AppError::internal)
 }
 
 pub async fn user_import(
@@ -155,7 +158,9 @@ async fn export_kind(
     kind: &str,
 ) -> Result<Response, AppError> {
     let spec = export_spec(kind).ok_or_else(|| AppError::bad_request("unsupported export kind"))?;
-    require(&user, spec.permission)?;
+    if let Some(permission) = spec.permission {
+        require(&user, permission)?;
+    }
     let rows = if spec.tenant_scoped {
         sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(format!(
             "SELECT to_jsonb(t) FROM {} t WHERE deleted=0 AND tenant_id=$1 ORDER BY id DESC LIMIT 10000",
@@ -175,15 +180,7 @@ async fn export_kind(
     .map_err(|_| AppError::internal("failed to export records"))?;
     let rows: Vec<Value> = rows.into_iter().map(snake_object_to_camel).collect();
     workbook_response(spec.filename, spec.sheet_name, spec.columns, &rows)
-}
-
-struct ExportSpec {
-    table: &'static str,
-    filename: &'static str,
-    sheet_name: &'static str,
-    permission: &'static str,
-    columns: &'static [(&'static str, &'static str)],
-    tenant_scoped: bool,
+        .map_err(AppError::internal)
 }
 
 fn export_spec(kind: &str) -> Option<ExportSpec> {
@@ -192,7 +189,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_role",
             filename: "system-role.xlsx",
             sheet_name: "角色",
-            permission: "system:role:export",
+            permission: Some("system:role:export"),
             tenant_scoped: true,
             columns: &[
                 ("id", "编号"),
@@ -210,7 +207,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_post",
             filename: "system-post.xlsx",
             sheet_name: "岗位",
-            permission: "system:post:export",
+            permission: Some("system:post:export"),
             tenant_scoped: true,
             columns: &[
                 ("id", "编号"),
@@ -226,7 +223,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_dict_type",
             filename: "system-dict-type.xlsx",
             sheet_name: "字典类型",
-            permission: "system:dict:export",
+            permission: Some("system:dict:export"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -241,7 +238,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_dict_data",
             filename: "system-dict-data.xlsx",
             sheet_name: "字典数据",
-            permission: "system:dict:export",
+            permission: Some("system:dict:export"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -257,7 +254,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_tenant",
             filename: "system-tenant.xlsx",
             sheet_name: "租户",
-            permission: "system:tenant:export",
+            permission: Some("system:tenant:export"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -275,7 +272,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_operate_log",
             filename: "system-operate-log.xlsx",
             sheet_name: "操作日志",
-            permission: "system:operate-log:export",
+            permission: Some("system:operate-log:export"),
             tenant_scoped: true,
             columns: &[
                 ("id", "编号"),
@@ -292,7 +289,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_login_log",
             filename: "system-login-log.xlsx",
             sheet_name: "登录日志",
-            permission: "system:login-log:export",
+            permission: Some("system:login-log:export"),
             tenant_scoped: true,
             columns: &[
                 ("id", "编号"),
@@ -308,7 +305,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_notify_template",
             filename: "system-notify-template.xlsx",
             sheet_name: "站内信模板",
-            permission: "system:notify-template:export",
+            permission: Some("system:notify-template:export"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -325,7 +322,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_mail_log",
             filename: "system-mail-log.xlsx",
             sheet_name: "邮件日志",
-            permission: "system:mail-log:query",
+            permission: Some("system:mail-log:query"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -339,7 +336,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_sms_channel",
             filename: "system-sms-channel.xlsx",
             sheet_name: "短信渠道",
-            permission: "system:sms-channel:query",
+            permission: Some("system:sms-channel:query"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -353,7 +350,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_sms_template",
             filename: "system-sms-template.xlsx",
             sheet_name: "短信模板",
-            permission: "system:sms-template:export",
+            permission: Some("system:sms-template:export"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -368,7 +365,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
             table: "system_sms_log",
             filename: "system-sms-log.xlsx",
             sheet_name: "短信日志",
-            permission: "system:sms-log:export",
+            permission: Some("system:sms-log:export"),
             tenant_scoped: false,
             columns: &[
                 ("id", "编号"),
@@ -545,101 +542,6 @@ fn read_user_import_rows(bytes: &[u8]) -> Result<Vec<UserImportRecord>, AppError
             remark: cell_string(row.get(10)),
         })
         .collect())
-}
-
-fn workbook_response(
-    filename: &str,
-    sheet_name: &str,
-    columns: &[(&str, &str)],
-    rows: &[Value],
-) -> Result<Response, AppError> {
-    let mut workbook = Workbook::new();
-    let worksheet = workbook.add_worksheet();
-    worksheet.set_name(sheet_name).ok();
-    for (col, (_, title)) in columns.iter().enumerate() {
-        worksheet
-            .write_string(0, col as u16, *title)
-            .map_err(|_| AppError::internal("failed to write excel header"))?;
-    }
-    for (row_index, row) in rows.iter().enumerate() {
-        for (col_index, (key, _)) in columns.iter().enumerate() {
-            worksheet
-                .write_string(
-                    (row_index + 1) as u32,
-                    col_index as u16,
-                    value_string(row.get(*key)),
-                )
-                .map_err(|_| AppError::internal("failed to write excel row"))?;
-        }
-    }
-    let bytes = workbook
-        .save_to_buffer()
-        .map_err(|_| AppError::internal("failed to build excel"))?;
-    Response::builder()
-        .header(
-            "content-type",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-        .header(
-            "content-disposition",
-            format!("attachment; filename=\"{filename}\""),
-        )
-        .body(Body::from(bytes))
-        .map_err(|_| AppError::internal("failed to build download"))
-}
-
-fn snake_object_to_camel(value: Value) -> Value {
-    let Value::Object(object) = value else {
-        return value;
-    };
-    Value::Object(
-        object
-            .into_iter()
-            .filter(|(key, _)| key != "deleted")
-            .map(|(key, value)| (snake_to_camel(&key), parse_jsonish_value(value)))
-            .collect(),
-    )
-}
-
-fn snake_to_camel(value: &str) -> String {
-    let mut output = String::new();
-    let mut uppercase = false;
-    for character in value.chars() {
-        if character == '_' {
-            uppercase = true;
-        } else if uppercase {
-            output.push(character.to_ascii_uppercase());
-            uppercase = false;
-        } else {
-            output.push(character);
-        }
-    }
-    output
-}
-
-fn parse_jsonish_value(value: Value) -> Value {
-    let Value::String(text) = &value else {
-        return value;
-    };
-    if !(text.starts_with('{') || text.starts_with('[')) {
-        return value;
-    }
-    serde_json::from_str(text).unwrap_or(value)
-}
-
-fn value_string(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::Null) | None => String::new(),
-        Some(Value::String(value)) => value.clone(),
-        Some(Value::Number(value)) => value.to_string(),
-        Some(Value::Bool(value)) => value.to_string(),
-        Some(Value::Array(value)) => value
-            .iter()
-            .map(|v| value_string(Some(v)))
-            .collect::<Vec<_>>()
-            .join(","),
-        Some(Value::Object(_)) => value.unwrap().to_string(),
-    }
 }
 
 fn cell_string(cell: Option<&Data>) -> String {
