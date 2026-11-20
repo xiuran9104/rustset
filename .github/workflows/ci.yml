@@ -89,7 +89,9 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bash script/generate-infra-api-types.sh
-      - run: git diff --exit-code -- apps/web/apps/web-antd/src/api/generated
+      # 契约快照（apps/web/contract）：后端 API 变更必须携带快照刷新，
+      # 否则此处报 diff。快照不进 src，不参与类型检查与构建。
+      - run: git diff --exit-code -- apps/web/contract
 
   # 方言翻译工具固化进 CI（§4.1.8）：证明规则引擎可编译可运行，
   # 评审报告可复现。--strict 在评审项清零后启用（达梦入库门禁）。

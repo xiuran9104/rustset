@@ -17,6 +17,7 @@ use axum::{
 use chrono::{Datelike, Timelike, Utc};
 use rustset_framework_common::ApiResponse;
 use rustset_framework_database::{BindIn, DbError, DbPool, expand_in_placeholders};
+use rustset_framework_redis::{RedisClient, RedisConfig};
 use rustset_framework_security::CurrentUser;
 use rustset_framework_tenant::TenantContext;
 use rustset_framework_web::AppError;
@@ -858,20 +859,33 @@ async fn redis_monitor_info() -> Json<ApiResponse<Value>> {
     }))
 }
 
-async fn redis_monitor_info_value() -> Result<Value, String> {
-    let url = env::var("REDIS_URL").map_err(|_| "REDIS_URL is not configured".to_owned())?;
-    let client = redis::Client::open(url.as_str()).map_err(|error| error.to_string())?;
-    let mut connection = client
-        .get_multiplexed_async_connection()
+/// 监控端点共享的 Redis 客户端：进程内只连一次，断线由管理器透明重连；
+/// 连接失败不缓存，下次调用重试。
+static MONITOR_REDIS: tokio::sync::OnceCell<RedisClient> = tokio::sync::OnceCell::const_new();
+
+async fn monitor_redis() -> Result<RedisClient, String> {
+    MONITOR_REDIS
+        .get_or_try_init(|| async {
+            let config = RedisConfig::from_env()
+                .ok_or_else(|| "REDIS_URL is not configured".to_owned())?;
+            RedisClient::connect(&config)
+                .await
+                .map_err(|error| error.to_string())
+        })
         .await
-        .map_err(|error| error.to_string())?;
+        .cloned()
+}
+
+async fn redis_monitor_info_value() -> Result<Value, String> {
+    let client = monitor_redis().await?;
+    let mut connection = client.clone_connection();
     // Redis 7+ 的无参数 INFO 不再返回 commandstats 段，必须显式请求全量段
-    let info_text: String = redis::cmd("INFO")
+    let info_text: String = rustset_framework_redis::redis::cmd("INFO")
         .arg("all")
         .query_async(&mut connection)
         .await
         .map_err(|error| error.to_string())?;
-    let db_size: i64 = redis::cmd("DBSIZE")
+    let db_size: i64 = rustset_framework_redis::redis::cmd("DBSIZE")
         .query_async(&mut connection)
         .await
         .map_err(|error| error.to_string())?;
@@ -1994,6 +2008,24 @@ mod api_contract_tests {
         ] {
             assert!(json.contains(schema), "missing OpenAPI schema {schema}");
         }
+    }
+
+    #[tokio::test]
+    async fn openapi_contains_flow_definition_by_name_path() {
+        let pool = DbPoolOptions::new()
+            .connect_lazy("postgres://rustset:rustset@127.0.0.1:5432/rustset")
+            .unwrap();
+        let mut document = aide::openapi::OpenApi::default();
+        let _router = routes(InfraState::new(
+            pool,
+            crate::object_storage::ObjectStorage::from_env().unwrap(),
+        ))
+        .finish_api(&mut document);
+        let json = serde_json::to_string(&document).unwrap();
+        assert!(
+            json.contains("/infra/flow-definition/get-by-name"),
+            "get-by-name route must be part of the public contract"
+        );
     }
 }
 

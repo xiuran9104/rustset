@@ -25,7 +25,7 @@ pub(super) fn normalize_seedream_size(model: &str, size: &str) -> String {
 impl DouBaoMediaProvider {
     fn client(&self, config: &ModelConfig) -> reqwest::Client {
         let _ = config;
-        reqwest::Client::new()
+        crate::http::shared()
     }
 
     fn url(config: &ModelConfig, path: &str) -> String {

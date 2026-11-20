@@ -37,11 +37,19 @@ fn sessions() -> &'static Mutex<HashMap<i64, Session>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 共享连接池客户端：JSON-RPC 单次往返有整体 30s 超时，连接复用避免
+/// 每次工具调用重新握手外部服务器。
+static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(TIMEOUT_SECONDS))
-        .build()
-        .expect("reqwest client")
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(TIMEOUT_SECONDS))
+                .build()
+                .expect("reqwest client")
+        })
+        .clone()
 }
 
 fn request_id() -> Value {

@@ -75,7 +75,7 @@ impl OpenAiCompatibleProvider {
             .get("textPath")
             .and_then(Value::as_str)
             .unwrap_or("/chat/completions");
-        let mut builder = reqwest::Client::new()
+        let mut builder = crate::http::shared()
             .post(format!("{}{}", config.url.trim_end_matches('/'), path))
             .json(&body);
         if !config.api_key.is_empty() {
@@ -108,7 +108,7 @@ impl OpenAiCompatibleProvider {
         if let Some(limit) = request.max_tokens {
             body["max_tokens"] = json!(limit);
         }
-        let mut builder = reqwest::Client::new()
+        let mut builder = crate::http::shared()
             .post(format!("{}{}", config.url.trim_end_matches('/'), path))
             .json(&body);
         if !config.api_key.is_empty() {
@@ -158,7 +158,7 @@ impl OpenAiCompatibleProvider {
         if let Some(limit) = request.max_tokens {
             body["max_tokens"] = json!(limit)
         }
-        let mut builder = reqwest::Client::new()
+        let mut builder = crate::http::shared()
             .post(format!("{}{}", config.url.trim_end_matches('/'), path))
             .json(&body);
         if !config.api_key.is_empty() {
@@ -210,7 +210,7 @@ impl OpenAiCompatibleProvider {
     }
     fn request(&self, config: &ModelConfig, path: &str) -> reqwest::RequestBuilder {
         let mut request =
-            reqwest::Client::new().post(format!("{}{}", config.url.trim_end_matches('/'), path));
+            crate::http::shared().post(format!("{}{}", config.url.trim_end_matches('/'), path));
         if !config.api_key.is_empty() {
             request = request.bearer_auth(config.api_key.trim_start_matches("Bearer "));
         }
@@ -247,16 +247,10 @@ impl OpenAiCompatibleProvider {
                 .and_then(Value::as_str)
                 .unwrap_or("/images/edits")
         };
-        // Ark occasionally resets negotiated HTTP/2 POST streams while the same endpoint remains
-        // reachable over HTTP/1.1. Image jobs are long-lived and benefit from the conservative
-        // transport; chat and video clients keep their existing negotiation behavior.
-        let image_client = reqwest::Client::builder()
-            .http1_only()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .build()
-            .map_err(|error| format!("创建图片 HTTP 客户端失败: {error:?}"))?;
+        // Ark 偶发重置协商好的 HTTP/2 POST 流（端点本身 HTTP/1.1 仍可达）；
+        // 图片任务长时运行，走 http::image() 锁定的 HTTP/1.1 保守传输。
         let mut image_request =
-            image_client.post(format!("{}{}", config.url.trim_end_matches('/'), path));
+            crate::http::image().post(format!("{}{}", config.url.trim_end_matches('/'), path));
         if !config.api_key.is_empty() {
             image_request = image_request.bearer_auth(config.api_key.trim_start_matches("Bearer "));
         }
@@ -383,7 +377,7 @@ impl OpenAiCompatibleProvider {
         payload: Option<Value>,
         operation: &str,
     ) -> Result<Value, String> {
-        let mut request = reqwest::Client::new().request(
+        let mut request = crate::http::shared().request(
             method,
             format!("{}{}", config.url.trim_end_matches('/'), path),
         );
@@ -508,7 +502,7 @@ impl OpenAiCompatibleProvider {
             .unwrap_or("/music/tasks/{taskId}");
         let path = template.replace("{taskId}", task_id);
         let mut request =
-            reqwest::Client::new().get(format!("{}{}", config.url.trim_end_matches('/'), path));
+            crate::http::shared().get(format!("{}{}", config.url.trim_end_matches('/'), path));
         if !config.api_key.is_empty() {
             let header = config
                 .config

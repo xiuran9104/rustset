@@ -215,7 +215,9 @@ async fn d_create_list(
             .ok_or_else(|| AppError::not_found("知识库不存在"))?;
     let mut ids = Vec::new();
     for item in v.list {
-        let content = reqwest::get(&item.url)
+        let content = crate::http::shared()
+            .get(&item.url)
+            .send()
             .await
             .map_err(|e| AppError::bad_request(format!("下载文档失败: {e}")))?
             .text()
@@ -453,7 +455,9 @@ async fn s_split(
     _u: CurrentUser,
     Query(q): Query<Split>,
 ) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
-    let content = reqwest::get(&q.url)
+    let content = crate::http::shared()
+        .get(&q.url)
+        .send()
         .await
         .map_err(|e| AppError::bad_request(format!("下载文档失败: {e}")))?
         .text()

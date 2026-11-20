@@ -53,7 +53,7 @@ impl ChatProvider for GeminiProvider {
         config: &ModelConfig,
         request: &ChatRequest,
     ) -> Result<ChatResponse, String> {
-        let response = reqwest::Client::new()
+        let response = crate::http::shared()
             .post(url(config, false))
             .json(&body(request))
             .send()
@@ -93,7 +93,7 @@ impl GeminiProvider {
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
-        let response = reqwest::Client::new()
+        let response = crate::http::shared()
             .post(url(config, true))
             .json(&body(request))
             .send()

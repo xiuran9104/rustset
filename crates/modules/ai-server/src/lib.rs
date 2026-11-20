@@ -8,6 +8,7 @@ mod mcp_client;
 mod mcp_server_admin;
 mod chat_role;
 mod factory;
+mod http;
 mod media;
 mod midjourney;
 mod provider;
@@ -352,7 +353,7 @@ async fn discover_models(
     if request.url.trim().is_empty() {
         return Err(AppError::bad_request("API 地址不能为空"));
     }
-    let client = reqwest::Client::new();
+    let client = http::probe();
     let response = if platform == AiPlatform::Gemini {
         client
             .get(format!("{}/models", request.url.trim_end_matches('/')))

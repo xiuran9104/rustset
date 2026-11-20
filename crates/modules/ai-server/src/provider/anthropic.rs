@@ -30,7 +30,7 @@ fn builder(config: &ModelConfig, request: &ChatRequest, stream: bool) -> reqwest
         .get("textPath")
         .and_then(Value::as_str)
         .unwrap_or("/v1/messages");
-    reqwest::Client::new()
+    crate::http::shared()
         .post(format!("{}{}", config.url.trim_end_matches('/'), path))
         .header("x-api-key", &config.api_key)
         .header(

@@ -90,7 +90,7 @@ async fn ttl_window_and_expiry_yields_none() {
         .set_json(&key, &"v1", Duration::from_secs(60))
         .await
         .expect("set_json");
-    let mut connection = client.clone_connection().await.expect("connection");
+    let mut connection = client.clone_connection();
     let ttl: i64 = redis::cmd("TTL")
         .arg(&key)
         .query_async(&mut connection)
@@ -166,7 +166,7 @@ async fn rate_limit_window_semantics() {
         .await
         .expect("first incr");
     assert_eq!(first, 1, "first request in the window counts 1");
-    let mut connection = client.clone_connection().await.expect("connection");
+    let mut connection = client.clone_connection();
     let ttl_after_first: i64 = redis::cmd("TTL")
         .arg(&key)
         .query_async(&mut connection)
@@ -179,7 +179,7 @@ async fn rate_limit_window_semantics() {
         .await
         .expect("second incr");
     assert_eq!(second, 2, "counts accumulate within the window");
-    let mut connection = client.clone_connection().await.expect("connection");
+    let mut connection = client.clone_connection();
     let ttl_after_second: i64 = redis::cmd("TTL")
         .arg(&key)
         .query_async(&mut connection)

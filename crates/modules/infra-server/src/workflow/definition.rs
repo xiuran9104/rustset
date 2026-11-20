@@ -24,6 +24,7 @@ pub fn routes() -> ApiRouter<InfraState> {
         .api_route("/infra/flow-definition/import-bpmn", post(import_bpmn))
         .api_route("/infra/flow-definition/page", get(page))
         .api_route("/infra/flow-definition/get", get(get_one))
+        .api_route("/infra/flow-definition/get-by-name", get(get_by_name))
         .api_route("/infra/flow-definition/create", post(create))
         .api_route("/infra/flow-definition/update", put(update))
         .api_route("/infra/flow-definition/delete", get(delete))
@@ -32,6 +33,11 @@ pub fn routes() -> ApiRouter<InfraState> {
 #[derive(Deserialize, JsonSchema)]
 struct Id {
     id: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Name {
+    name: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -111,6 +117,33 @@ async fn get_one(
     .map_err(|_| AppError::internal("failed to read flow definition"))?
     .ok_or_else(|| AppError::not_found("flow definition not found"))?;
     Ok(Json(ApiResponse::new(row_value(&row))))
+}
+
+/// 按名称精确查找启用中的定义，返回 id。同名取最新版本（id 最大）。
+/// 前端发起流程实例前用它解析 definitionId，替代"拉一页再 find"的 workaround。
+async fn get_by_name(
+    user: CurrentUser,
+    State(state): State<InfraState>,
+    Query(params): Query<Name>,
+) -> Result<Json<ApiResponse<i64>>, AppError> {
+    let tenant = TenantContext::from_user(&user)?;
+    let name = params.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("name is required"));
+    }
+    // PG-family 参数化 LIKE 语义之外的精确匹配，保持方言可移植（= 绑定）。
+    let id: i64 = sqlx::query_scalar(
+        "SELECT id FROM infra_flow_definition
+         WHERE tenant_id=$1 AND deleted=0 AND status=0 AND name=$2
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(tenant.id())
+    .bind(name)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read flow definition"))?
+    .ok_or_else(|| AppError::not_found("flow definition not found"))?;
+    Ok(Json(ApiResponse::new(id)))
 }
 
 async fn create(

@@ -5,7 +5,7 @@ mod rate_limit;
 use std::{env, time::Duration};
 
 use anyhow::Context;
-use redis::{AsyncCommands, Client};
+use redis::{AsyncCommands, Client, aio::ConnectionManager, aio::ConnectionManagerConfig};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use rate_limit::{RateLimitConfig, RateLimitState, rate_limit};
@@ -39,27 +39,36 @@ impl RedisConfig {
 
 #[derive(Clone)]
 pub struct RedisClient {
-    client: Client,
+    /// 自动重连的多路复用连接：clone 是廉价的句柄复制，命令共享底层 TCP 连接，
+    /// 断线后由管理器按指数退避透明重连（默认 6 次重试）。
+    connection: ConnectionManager,
     key_prefix: String,
 }
 
 impl RedisClient {
     pub async fn connect(config: &RedisConfig) -> anyhow::Result<Self> {
         let client = Client::open(config.url.as_str()).context("invalid redis url")?;
-        let mut connection = tokio::time::timeout(
+        let connection = tokio::time::timeout(
             config.connect_timeout,
-            client.get_multiplexed_async_connection(),
+            ConnectionManager::new_with_config(
+                client,
+                // 每次建立（含重连）TCP 连接都遵守同一超时，避免 Redis 抖动时
+                // 命令悬挂在默认无限等待上。
+                ConnectionManagerConfig::new()
+                    .set_connection_timeout(config.connect_timeout),
+            ),
         )
         .await
         .context("timed out connecting to redis")?
         .context("failed to connect to redis")?;
+        let mut probe = connection.clone();
         let _: String = redis::cmd("PING")
-            .query_async(&mut connection)
+            .query_async(&mut probe)
             .await
             .context("failed to ping redis")?;
 
         Ok(Self {
-            client,
+            connection,
             key_prefix: config.key_prefix.clone(),
         })
     }
@@ -68,15 +77,13 @@ impl RedisClient {
         format!("{}:{}:{}", self.key_prefix, namespace, id.as_ref())
     }
 
-    /// 获取多路复用连接（运维探针与合同测试使用原始命令面）。
-    pub async fn clone_connection(
-        &self,
-    ) -> Result<redis::aio::MultiplexedConnection, redis::RedisError> {
-        self.client.get_multiplexed_async_connection().await
+    /// 获取共享连接的克隆句柄（运维探针与合同测试使用原始命令面）。
+    pub fn clone_connection(&self) -> ConnectionManager {
+        self.connection.clone()
     }
 
     pub async fn ping(&self) -> anyhow::Result<()> {
-        let mut connection = self.client.get_multiplexed_async_connection().await?;
+        let mut connection = self.connection.clone();
         let _: String = redis::cmd("PING").query_async(&mut connection).await?;
         Ok(())
     }
@@ -85,7 +92,7 @@ impl RedisClient {
     where
         T: DeserializeOwned,
     {
-        let mut connection = self.client.get_multiplexed_async_connection().await?;
+        let mut connection = self.connection.clone();
         let value: Option<String> = connection.get(key).await?;
         value
             .map(|value| serde_json::from_str(&value).context("failed to deserialize redis json"))
@@ -96,20 +103,20 @@ impl RedisClient {
     where
         T: Serialize,
     {
-        let mut connection = self.client.get_multiplexed_async_connection().await?;
+        let mut connection = self.connection.clone();
         let value = serde_json::to_string(value).context("failed to serialize redis json")?;
         let _: () = connection.set_ex(key, value, ttl.as_secs()).await?;
         Ok(())
     }
 
     pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
-        let mut connection = self.client.get_multiplexed_async_connection().await?;
+        let mut connection = self.connection.clone();
         let _: usize = connection.del(key).await?;
         Ok(())
     }
 
     pub async fn delete_by_pattern(&self, pattern: &str) -> anyhow::Result<usize> {
-        let mut connection = self.client.get_multiplexed_async_connection().await?;
+        let mut connection = self.connection.clone();
         let mut cursor: u64 = 0;
         let mut deleted = 0;
         loop {
@@ -134,7 +141,7 @@ impl RedisClient {
     }
 
     pub async fn increment_with_ttl(&self, key: &str, ttl: Duration) -> anyhow::Result<u64> {
-        let mut connection = self.client.get_multiplexed_async_connection().await?;
+        let mut connection = self.connection.clone();
         let count: u64 = connection.incr(key, 1).await?;
         if count == 1 {
             let _: bool = connection.expire(key, ttl.as_secs() as i64).await?;

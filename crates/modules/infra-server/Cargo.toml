@@ -28,11 +28,11 @@ rustset-framework-web.workspace = true
 rustset-infra-api.workspace = true
 rustset-cmdb-api.workspace = true
 rust_xlsxwriter.workspace = true
-redis.workspace = true
+rustset-framework-redis.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 zip.workspace = true
 rustset-framework-mq.workspace = true

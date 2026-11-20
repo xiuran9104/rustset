@@ -68,7 +68,7 @@ pub async fn execute(
                 .get("location")
                 .and_then(Value::as_str)
                 .ok_or("location 不能为空")?;
-            let response = reqwest::Client::new()
+            let response = crate::http::probe()
                 .get("https://wttr.in/")
                 .query(&[("format", "j1"), ("q", location)])
                 .send()
