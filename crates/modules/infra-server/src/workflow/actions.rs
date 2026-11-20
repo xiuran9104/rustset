@@ -717,7 +717,11 @@ fn is_forbidden_ip(ip: &std::net::IpAddr) -> bool {
     }
 }
 
-/// HTTP 请求节点：params {method, url, headers?, body?, timeoutSeconds?}。
+/// HTTP 请求节点：params {method, url, headers?, body?, timeoutSeconds?,
+/// successStatus?}。
+/// successStatus：预期成功状态码（数字或数组，如 200 或 [200,204]）；
+/// 缺省 2xx 全过。响应不匹配时返回 Err——走引擎退避重试（5/10/20s），
+/// 3 次耗尽置 failed。
 /// SSRF 防护：scheme 校验 + IP 黑名单 + 禁 redirect。
 async fn http_request(
     _state: &crate::InfraState,
@@ -742,6 +746,7 @@ async fn http_request(
         .and_then(Value::as_u64)
         .unwrap_or(30)
         .clamp(1, 120);
+    let success_statuses = parse_success_statuses(params.get("successStatus"));
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -781,6 +786,12 @@ async fn http_request(
         .text()
         .await
         .unwrap_or_default();
+    if !status_matches(status, &success_statuses) {
+        return Err(format!(
+            "HTTP {status} 不在预期成功状态码 {} 内",
+            fmt_statuses(&success_statuses)
+        ));
+    }
     // 截断到 512 字符存结果
     let truncated = if body_text.len() > 512 {
         format!("{}...[截断，共 {} 字符]", &body_text[..512], body_text.len())
@@ -792,6 +803,67 @@ async fn http_request(
         "contentType": content_type,
         "body": truncated,
     }))
+}
+
+/// 解析 successStatus：数字 / 数组 / 缺省（None = 2xx 语义）。
+fn parse_success_statuses(value: Option<&Value>) -> Option<Vec<u16>> {
+    match value {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => n.as_u64().map(|n| vec![n as u16]),
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|n| n as u16)
+                .collect(),
+        ),
+        Some(_) => None,
+    }
+}
+
+/// 状态判定：未配置按 2xx 语义；配置后精确匹配。
+fn status_matches(status: u16, expected: &Option<Vec<u16>>) -> bool {
+    match expected {
+        None => (200..300).contains(&status),
+        Some(list) => list.contains(&status),
+    }
+}
+
+fn fmt_statuses(expected: &Option<Vec<u16>>) -> String {
+    match expected {
+        None => "2xx".to_string(),
+        Some(list) => list
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("/"),
+    }
+}
+
+#[cfg(test)]
+mod http_request_tests {
+    use super::{fmt_statuses, parse_success_statuses, status_matches};
+
+    #[test]
+    fn default_semantics_accept_any_2xx() {
+        let none = parse_success_statuses(None);
+        assert!(status_matches(200, &none));
+        assert!(status_matches(204, &none));
+        assert!(!status_matches(301, &none));
+        assert!(!status_matches(500, &none));
+    }
+
+    #[test]
+    fn explicit_single_and_list_match_exactly() {
+        let single = parse_success_statuses(Some(&serde_json::json!(200)));
+        assert!(status_matches(200, &single));
+        assert!(!status_matches(204, &single));
+        let list = parse_success_statuses(Some(&serde_json::json!([200, 204])));
+        assert!(status_matches(204, &list));
+        assert!(!status_matches(302, &list));
+        assert_eq!(fmt_statuses(&list), "200/204");
+        assert_eq!(fmt_statuses(&None), "2xx");
+    }
 }
 
 // ==================== V3: 跨实例调用 ====================

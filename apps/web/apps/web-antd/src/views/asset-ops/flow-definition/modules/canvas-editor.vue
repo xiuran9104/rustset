@@ -435,6 +435,9 @@ watch(
             <a-select-option value="ticket_approve">工单审批</a-select-option>
             <a-select-option value="ticket_provision">工单供应</a-select-option>
             <a-select-option value="ticket_deliver">工单交付</a-select-option>
+            <a-select-option value="check_risk_port">高危端口检查</a-select-option>
+            <a-select-option value="register_terminal">终端入账</a-select-option>
+            <a-select-option value="update_terminal">终端变更</a-select-option>
           </a-select>
         </div>
         <div v-if="selectedStep.type === 'auto'">
@@ -446,7 +449,7 @@ watch(
             :rows="3"
             :value="JSON.stringify(selectedStep.config.params ?? {})"
             size="small"
-            placeholder='{"url":"https://api.example.com/host/{{payload.ecsName}}"}'
+            placeholder='{"url":"https://api.example.com/host/{{payload.ecsName}}", "successStatus":[200,204]}'
             @change="(e: any) => {
               try { selectedStep!.config.params = JSON.parse(e.target.value || '{}'); } catch {}
             }"

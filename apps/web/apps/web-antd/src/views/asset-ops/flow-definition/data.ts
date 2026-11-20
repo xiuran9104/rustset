@@ -22,6 +22,9 @@ export const AUTO_ACTIONS = [
   { value: 'ticket_approve', label: '工单审批' },
   { value: 'ticket_provision', label: '工单供应（Tofu）' },
   { value: 'ticket_deliver', label: '工单交付' },
+  { value: 'check_risk_port', label: '高危端口检查' },
+  { value: 'register_terminal', label: '终端入账' },
+  { value: 'update_terminal', label: '终端变更' },
 ] as const;
 
 export const CONDITION_OPS = [
