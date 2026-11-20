@@ -508,14 +508,27 @@ pub async fn retrieve(
     knowledge_ids: &[i64],
     content: &str,
 ) -> Result<Vec<Value>, AppError> {
+    retrieve_with(&state.pool, &state.factory, knowledge_ids, content).await
+}
+
+/// 检索核心（库入口，供 infra-server 流程引擎复用）：
+/// 只依赖 DbPool + AiModelFactory，不构造 AiState——AiState::new 会
+/// spawn media/midjourney 后台轮询任务，供每请求/每步骤调用会泄漏。
+pub async fn retrieve_with(
+    pool: &rustset_framework_database::DbPool,
+    factory: &crate::factory::AiModelFactory,
+    knowledge_ids: &[i64],
+    content: &str,
+) -> Result<Vec<Value>, AppError> {
+    let pool = pool;
+    let factory = factory;
     let mut matches = Vec::new();
     for knowledge_id in knowledge_ids {
         let base = sqlx::query("SELECT embedding_model_id,top_k,similarity_threshold FROM ai.knowledge_bases WHERE id=$1")
-            .bind(knowledge_id).fetch_optional(&state.pool).await
+            .bind(knowledge_id).fetch_optional(pool).await
             .map_err(|_| AppError::internal("读取知识库失败"))?
             .ok_or_else(|| AppError::not_found("知识库不存在"))?;
-        let query = state
-            .factory
+        let query = factory
             .embedding(
                 base.get("embedding_model_id"),
                 EmbeddingRequest {
@@ -528,7 +541,7 @@ pub async fn retrieve(
             .next()
             .ok_or_else(|| AppError::bad_request("Embedding 未返回向量"))?;
         let rows = sqlx::query("SELECT s.*,d.name document_name FROM ai.knowledge_segments s JOIN ai.knowledge_documents d ON d.id=s.document_id WHERE s.knowledge_id=$1 AND s.status=1 AND d.status=1 AND s.embedding IS NOT NULL")
-            .bind(knowledge_id).fetch_all(&state.pool).await.map_err(|_| AppError::internal("读取知识分段失败"))?;
+            .bind(knowledge_id).fetch_all(pool).await.map_err(|_| AppError::internal("读取知识分段失败"))?;
         let threshold = base.get::<f64, _>("similarity_threshold") as f32;
         let mut scored = rows
             .into_iter()
@@ -566,7 +579,7 @@ pub async fn retrieve(
             expand_in_placeholders(&ids, 1)
         )))
         .bind_in(&ids)
-        .execute(&state.pool)
+        .execute(pool)
         .await
         .ok();
     }

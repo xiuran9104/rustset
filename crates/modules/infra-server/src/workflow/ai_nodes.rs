@@ -110,21 +110,13 @@ pub(crate) async fn execute_knowledge(
         return Err("知识检索 query 为空".to_string());
     }
 
-    // 构建 AiState（retrieve 需要 factory 做 embedding）
-    let tokens = rustset_framework_security::TokenService::new(
-        rustset_framework_security::SecurityConfig::new(
-            std::env::var("JWT_SECRET").unwrap_or_default(),
-            "rustset",
-            "rustset-api",
-            std::time::Duration::from_secs(900),
-        )
-        .map_err(|e| format!("SecurityConfig: {e}"))?,
-    );
-    let ai_state = rustset_ai_server::AiState::new(pool.clone(), tokens);
-
-    let segments = rustset_ai_server::knowledge::retrieve(&ai_state, &knowledge_ids, &query)
-        .await
-        .map_err(|e| format!("知识检索失败：{}", e.message()))?;
+    // retrieve_with 只依赖 pool+factory——AiState::new 会 spawn
+    // media/midjourney 后台轮询任务，每步骤调用会泄漏，勿再引入。
+    let factory = rustset_ai_server::AiModelFactory::new(pool.clone());
+    let segments =
+        rustset_ai_server::knowledge::retrieve_with(pool, &factory, &knowledge_ids, &query)
+            .await
+            .map_err(|e| format!("知识检索失败：{}", e.message()))?;
 
     let formatted = segments
         .iter()
