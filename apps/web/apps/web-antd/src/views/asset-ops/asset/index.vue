@@ -1,9 +1,12 @@
 <script lang="ts" setup>
-import { ref, onMounted, computed } from 'vue';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { Page } from '@vben/common-ui';
 import { downloadFileFromBlobPart } from '@vben/utils';
 import { message } from 'ant-design-vue';
+import { TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { requestClient } from '#/api/request';
 import {
   createAsset,
@@ -48,13 +51,93 @@ const filtered = computed(() => {
 
 const zoneInfo:Record<string,{bg:string;color:string;label:string}> = { Internet:{color:'var(--ant-color-error)',bg:'#fff1f0',label:'外网'}, DMZ:{color:'var(--ant-color-warning)',bg:'#fff7e6',label:'DMZ'}, Intranet:{color:'var(--ant-color-success)',bg:'#f6ffed',label:'内网'} };
 
-async function fetchData() { loading.value=true; try { data.value=(await getAssetList()) as any; } catch { message.error('加载失败'); } finally { loading.value=false; } }
-onMounted(fetchData);
+/* ---------- 表格视图：vxe Grid；卡片视图保留在 Grid 之外 ---------- */
+const viewMode = ref<'grid'|'table'>('grid');
+
+// 资产后端为全量 list 接口：query 内按关键字过滤 + 切片分页；
+// 全量结果同步写入 data，卡片视图与统计卡片复用同一条数据链路。
+async function queryAssets(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, unknown>,
+) {
+  loading.value = true;
+  try {
+    const all = (await getAssetList()) as unknown as UnifiedAsset[];
+    data.value = all;
+    const keyword = String(formValues?.keyword ?? '')
+      .trim()
+      .toLowerCase();
+    const rows = keyword
+      ? all.filter((a) => `${a.name} ${a.ip} ${a.owner || ''} ${a.organization_name || ''} ${a.application_name || ''}`.toLowerCase().includes(keyword))
+      : all;
+    const start = (page.currentPage - 1) * page.pageSize;
+    return {
+      list: rows.slice(start, start + page.pageSize),
+      total: rows.length,
+    };
+  } catch {
+    message.error('加载失败');
+    return { list: [], total: 0 };
+  } finally {
+    loading.value = false;
+  }
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '搜索名称/IP/负责人/单位/应用' },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { type: 'seq', title: '序号', width: 50, fixed: 'left' },
+      { field: 'name', title: '名称', width: 150, fixed: 'left' },
+      { field: 'organization_name', title: '所属单位', width: 130 },
+      { field: 'application_name', title: '应用名称', width: 130 },
+      { field: 'device_type', title: '资产类型', width: 95 },
+      { field: 'source_label', title: '来源', width: 140 },
+      { field: 'ip', title: 'IP/URL', width: 140 },
+      { field: 'zone', title: '区域', width: 85, slots: { default: 'zone' } },
+      { field: 'classified_protection_level', title: '等保', width: 70, slots: { default: 'mlps' } },
+      { field: 'language', title: '语言/系统', width: 130, slots: { default: 'technology' } },
+      { field: 'ports', title: '端口指纹', width: 85, slots: { default: 'ports' } },
+      { field: 'finding_count', title: '漏洞', width: 65, slots: { default: 'findings' } },
+      { field: 'weight', title: '风险评分', width: 105, slots: { default: 'weight' } },
+      {
+        field: 'action',
+        title: '操作',
+        width: 190,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    pagerConfig: { pageSize: 15 },
+    proxyConfig: { ajax: { query: queryAssets } },
+    rowConfig: { keyField: 'id', isHover: true },
+    showOverflow: true,
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<UnifiedAsset>,
+  gridEvents: {},
+});
+
+// Grid 常驻挂载（v-show 切换显隐），切回表格视图时重查一次，规避 display:none 期间的布局残留。
+watch(viewMode, (mode) => {
+  if (mode === 'table') gridApi.query();
+});
+
 function openCreate() { editingId.value=undefined; form.value={ name:'',ip:'',zone:'Intranet',ports:[],weight:50,labels:[],...inventoryDefaults() } as Asset; modalVisible.value=true; }
 function openEdit(r:UnifiedAsset) { if (!r.editable) return; editingId.value=r.record_id; const { id:_id, record_id:_rid, source_type:_st, source_label:_sl, editable:_ed, status:_s, deployment_type:_d, ...rest }=r; form.value={ ...inventoryDefaults(), ...rest, operating_system: rest.operating_system || rest.os || '' } as Asset; modalVisible.value=true; }
 async function handleSubmit() {
   if (editingId.value) { await updateAsset(editingId.value,form.value as any); message.success('已更新'); } else { await createAsset(form.value as any); message.success('已创建'); }
-  modalVisible.value=false; fetchData();
+  modalVisible.value=false; gridApi.query();
 }
 
 async function handleExportCsv() {
@@ -68,11 +151,9 @@ async function handleTemplate() {
 async function handleImportCsv(file: File) {
   const result: any = await importAssetCsv(file);
   message.success(`导入完成：成功 ${result.created || 0} 条，失败 ${result.failed || 0} 条`);
-  await fetchData();
+  await gridApi.query();
   return false;
 }
-
-const viewMode = ref<'grid'|'table'>('grid');
 
 // 需求 D：查看该资产 IP 命中的网络策略（防火墙开通记录），支持跳转到网络策略页。
 const policyDrawerVisible = ref(false);
@@ -109,9 +190,9 @@ const statCards = [
       <a-page-header title="资产管理" sub-title="统一汇总云平台资源、物理基础设施和扫描发现资产" style="background:var(--ant-color-bg-container);border-radius:8px;margin-bottom:16px;padding:16px 24px">
         <template #extra>
           <a-space :size="16">
-            <a-input-search v-model:value="searchText" placeholder="搜索资产名称/IP/负责人..." style="width:260px" allow-clear />
+            <a-input-search v-if="viewMode === 'grid'" v-model:value="searchText" placeholder="搜索资产名称/IP/负责人..." style="width:260px" allow-clear />
             <a-segmented v-model:value="viewMode" :options="[{value:'grid',label:'卡片'},{value:'table',label:'列表'}]" />
-            <a-button @click="fetchData"><Icon icon="lucide:refresh-cw" /> 刷新</a-button>
+            <a-button @click="gridApi.query()"><Icon icon="lucide:refresh-cw" /> 刷新</a-button>
             <a-button v-access:code="['infra:asset:query']" @click="handleExportCsv"><Icon icon="lucide:download" /> 导出 CSV</a-button>
             <a-button v-access:code="['infra:asset:create']" @click="handleTemplate">下载模板</a-button>
             <a-upload :show-upload-list="false" accept=".csv,text/csv" :before-upload="handleImportCsv">
@@ -138,7 +219,7 @@ const statCards = [
         </a-col>
       </a-row>
 
-      <!-- Grid View -->
+      <!-- Grid View（卡片视图：保留原渲染逻辑，独立于 vxe Grid） -->
       <a-row :gutter="[16,16]" style="margin-top:16px" v-if="viewMode === 'grid'">
         <a-col :xs="24" :sm="12" :lg="8" :xl="6" v-for="item in filtered" :key="item.id">
           <a-card :hoverable="true" size="small" style="border-radius:10px;overflow:hidden">
@@ -171,20 +252,44 @@ const statCards = [
       </a-row>
       <a-empty v-if="viewMode === 'grid' && !loading && !filtered.length" description="暂无资产数据" style="margin-top:60px"><a-button v-access:code="['infra:asset:create']" type="primary" @click="openCreate">创建第一个资产</a-button></a-empty>
 
-      <!-- Table View -->
-      <a-card style="border-radius:10px;margin-top:16px" size="small" v-if="viewMode === 'table'">
-        <a-table :columns="[{title:'名称',dataIndex:'name',width:150,fixed:'left'},{title:'所属单位',dataIndex:'organization_name',width:130,ellipsis:true},{title:'应用名称',dataIndex:'application_name',width:130,ellipsis:true},{title:'资产类型',dataIndex:'device_type',width:95},{title:'来源',dataIndex:'source_label',width:140},{title:'IP/URL',dataIndex:'ip',width:140},{title:'区域',key:'zone',width:85},{title:'等保',key:'mlps',width:70},{title:'语言/系统',key:'technology',width:130},{title:'端口指纹',key:'ports',width:85},{title:'漏洞',key:'findings',width:65},{title:'风险评分',key:'weight',width:105},{title:'操作',key:'actions',width:190}]" :data-source="filtered" :loading="loading" row-key="id" size="middle" :pagination="{pageSize:15,showTotal:(t:number)=>`共 ${t} 个`}" :scroll="{x:1600}">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'zone'"><a-tag :color="zoneInfo[record.zone]?.color">{{ zoneInfo[record.zone]?.label }}</a-tag></template>
-            <template v-if="column.key === 'mlps'"><a-tag v-if="record.classified_protection_level" color="geekblue">{{ record.classified_protection_level }}</a-tag><span v-else>-</span></template>
-            <template v-if="column.key === 'technology'">{{ record.language || record.os || '-' }}</template>
-            <template v-if="column.key === 'ports'">{{ (record.ports || []).length }}</template>
-            <template v-if="column.key === 'findings'">{{ record.finding_count || 0 }}</template>
-            <template v-if="column.key === 'weight'"><a-progress :percent="record.weight" :size="20" :show-info="false" :stroke-color="record.weight > 70 ? 'var(--ant-color-error)' : record.weight > 40 ? 'var(--ant-color-warning)' : 'var(--ant-color-success)'" style="width:60px;display:inline-block" /><span style="font-size:11px;margin-left:4px">{{ record.weight }}</span></template>
-            <template v-if="column.key === 'actions'"><a-space><a-button v-access:code="['infra:asset:query']" type="link" size="small" @click="openPolicies(record)">策略</a-button><a-button v-if="record.editable" v-access:code="['infra:asset:update']" type="link" size="small" @click="openEdit(record)">编辑</a-button><a-tag v-else>来源只读</a-tag></a-space></template>
-          </template>
-        </a-table>
-      </a-card>
+      <!-- Table View：vxe Grid（v-show 常驻挂载，与卡片视图共用 queryAssets 数据链路） -->
+      <Grid v-show="viewMode === 'table'" table-title="资产列表" style="margin-top:16px">
+        <template #zone="{ row }">
+          <a-tag :color="zoneInfo[row.zone]?.color">{{ zoneInfo[row.zone]?.label }}</a-tag>
+        </template>
+        <template #mlps="{ row }">
+          <a-tag v-if="row.classified_protection_level" color="geekblue">{{ row.classified_protection_level }}</a-tag>
+          <span v-else>-</span>
+        </template>
+        <template #technology="{ row }">{{ row.language || row.os || '-' }}</template>
+        <template #ports="{ row }">{{ (row.ports || []).length }}</template>
+        <template #findings="{ row }">{{ row.finding_count || 0 }}</template>
+        <template #weight="{ row }">
+          <a-progress :percent="row.weight" :size="20" :show-info="false" :stroke-color="row.weight > 70 ? 'var(--ant-color-error)' : row.weight > 40 ? 'var(--ant-color-warning)' : 'var(--ant-color-success)'" style="width:60px;display:inline-block" /><span style="font-size:11px;margin-left:4px">{{ row.weight }}</span>
+        </template>
+        <template #action="{ row }">
+          <a-space :size="0">
+            <TableAction
+              :actions="[
+                {
+                  label: '策略',
+                  type: 'link',
+                  auth: ['infra:asset:query'],
+                  onClick: openPolicies.bind(null, row),
+                },
+                {
+                  label: '编辑',
+                  type: 'link',
+                  auth: ['infra:asset:update'],
+                  ifShow: row.editable,
+                  onClick: openEdit.bind(null, row),
+                },
+              ]"
+            />
+            <a-tag v-if="!row.editable">来源只读</a-tag>
+          </a-space>
+        </template>
+      </Grid>
 
       <!-- Create/Edit Drawer: 台账字段按采集表分组 -->
       <a-drawer v-model:open="modalVisible" :title="editingId ? '编辑资产台账' : '新建资产'" width="780" @close="modalVisible = false">

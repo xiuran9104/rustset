@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { SystemTenantApi } from '#/api/system/tenant';
 
 import { computed, ref } from 'vue';
@@ -7,6 +8,7 @@ import { useVbenModal } from '@vben/common-ui';
 
 import { message } from 'ant-design-vue';
 
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { requestClient } from '#/api/request';
 
 interface NetZone {
@@ -20,13 +22,18 @@ interface NetZone {
   children?: NetZone[];
 }
 
+interface ResolveResult {
+  matched?: boolean;
+  netZoneName?: string;
+  organization?: string;
+}
+
 const tenant = ref<SystemTenantApi.Tenant>();
 const tree = ref<NetZone[]>([]);
-const loading = ref(false);
 const editorOpen = ref(false);
 const editingId = ref<number>();
 const resolveIp = ref('');
-const resolveResult = ref<any>();
+const resolveResult = ref<ResolveResult>();
 const form = ref<NetZone>(defaultForm());
 
 const zoneTypeOptions = [
@@ -53,18 +60,76 @@ function defaultForm(): NetZone {
   };
 }
 
-async function fetchTree() {
-  if (!tenant.value?.id) return;
-  loading.value = true;
+/**
+ * /cmdb/net-zone/tree 为全量接口，返回 { tree: [...] } 且节点已按 children 嵌套；
+ * grid 代理查询与「上级节点」下拉共用这份数据。
+ */
+async function fetchTree(): Promise<NetZone[]> {
+  if (!tenant.value?.id) return [];
   try {
-    const result = (await requestClient.get('/cmdb/net-zone/tree')) as any;
+    const result = await requestClient.get<null | { tree?: NetZone[] }>(
+      '/cmdb/net-zone/tree',
+    );
     tree.value = result?.tree ?? [];
   } catch {
     message.error('加载租户网段失败');
-  } finally {
-    loading.value = false;
+    tree.value = [];
   }
+  return tree.value;
 }
+
+/* ---------- 表格：数据已是父子嵌套结构，直接用 vxe 树形（无需 transform） ---------- */
+const [Grid, gridApi] = useVbenVxeGrid({
+  gridOptions: {
+    columns: [
+      {
+        field: 'name',
+        title: '名称',
+        minWidth: 220,
+        align: 'left',
+        treeNode: true,
+      },
+      {
+        field: 'zoneType',
+        title: '类型',
+        width: 110,
+        slots: { default: 'zoneType' },
+      },
+      {
+        field: 'cidr',
+        title: '网段 (CIDR)',
+        width: 180,
+        slots: { default: 'cidr' },
+      },
+      {
+        field: 'description',
+        title: '说明',
+        minWidth: 160,
+        slots: { default: 'description' },
+      },
+      {
+        field: 'action',
+        title: '操作',
+        width: 220,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 480,
+    keepSource: true,
+    pagerConfig: { enabled: false },
+    proxyConfig: { ajax: { query: async () => fetchTree() } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true },
+    treeConfig: {
+      childrenField: 'children',
+      expandAll: true,
+      reserve: true,
+      rowField: 'id',
+    },
+  } as VxeTableGridOptions<NetZone>,
+  gridEvents: {},
+});
 
 const [Modal, modalApi] = useVbenModal({
   async onOpenChange(open) {
@@ -76,9 +141,18 @@ const [Modal, modalApi] = useVbenModal({
       return;
     }
     tenant.value = modalApi.getData<SystemTenantApi.Tenant>();
-    await fetchTree();
+    await refreshTree();
   },
 });
+
+/**
+ * 刷新树表：query 走 loadData，expandAll 只在首载生效，
+ * 之后需显式全展开，保证增删改后树仍完整展开。
+ */
+async function refreshTree() {
+  await gridApi.query();
+  gridApi.grid?.setAllTreeExpand(true);
+}
 
 function collectParents(
   nodes: NetZone[],
@@ -122,7 +196,7 @@ async function handleSubmit() {
   }
   message.success(editingId.value ? '网段已更新' : '网段已创建');
   editorOpen.value = false;
-  await fetchTree();
+  await refreshTree();
 }
 
 async function handleDelete(row: NetZone) {
@@ -130,7 +204,7 @@ async function handleDelete(row: NetZone) {
     params: { id: row.id },
   });
   message.success('网段已删除');
-  await fetchTree();
+  await refreshTree();
 }
 
 async function resolve() {
@@ -144,13 +218,6 @@ async function resolve() {
 <template>
   <Modal :title="`${tenant?.name ?? ''} · 网段管理`" class="w-[1000px]">
     <a-space :size="12" style="margin-bottom: 12px" wrap>
-      <a-button
-        v-access:code="['cmdb:net-zone:create']"
-        type="primary"
-        @click="openCreate()"
-      >
-        新建网段
-      </a-button>
       <a-input
         v-model:value="resolveIp"
         placeholder="输入 IP 试算归属，例如 10.1.2.3"
@@ -164,71 +231,66 @@ async function resolve() {
       <a-tag v-else-if="resolveResult" color="orange">未命中网段</a-tag>
     </a-space>
 
-    <a-table
-      :columns="[
-        { title: '名称', key: 'name' },
-        { title: '类型', key: 'zoneType', width: 100 },
-        { title: '网段 (CIDR)', key: 'cidr', width: 180 },
-        { title: '说明', key: 'description', ellipsis: true },
-        { title: '操作', key: 'actions', width: 210, fixed: 'right' },
-      ]"
-      :data-source="tree"
-      :loading="loading"
-      :pagination="false"
-      row-key="id"
-      size="middle"
-    >
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'name'">{{ record.name }}</template>
-        <template v-else-if="column.key === 'zoneType'">
-          <a-tag :color="record.zoneType === 'segment' ? 'blue' : 'geekblue'">
-            {{ zoneTypeLabel[record.zoneType] }}
-          </a-tag>
-        </template>
-        <template v-else-if="column.key === 'cidr'">
-          <code v-if="record.cidr">{{ record.cidr }}</code>
-          <span v-else>-</span>
-        </template>
-        <template v-else-if="column.key === 'description'">
-          {{ record.description || '-' }}
-        </template>
-        <template v-else-if="column.key === 'actions'">
-          <a-space>
-            <a-button
-              v-access:code="['cmdb:net-zone:create']"
-              size="small"
-              type="link"
-              @click="openCreate(record.id)"
-            >
-              添加子级
-            </a-button>
-            <a-button
-              v-access:code="['cmdb:net-zone:update']"
-              size="small"
-              type="link"
-              @click="openEdit(record)"
-            >
-              编辑
-            </a-button>
-            <a-popconfirm
-              cancel-text="取消"
-              ok-text="删除"
-              title="确认删除？（需先删除子级）"
-              @confirm="handleDelete(record)"
-            >
-              <a-button
-                v-access:code="['cmdb:net-zone:delete']"
-                danger
-                size="small"
-                type="link"
-              >
-                删除
-              </a-button>
-            </a-popconfirm>
-          </a-space>
-        </template>
+    <Grid>
+      <template #toolbar-tools>
+        <TableAction
+          :actions="[
+            {
+              label: '新建网段',
+              type: 'primary',
+              icon: ACTION_ICON.ADD,
+              auth: ['cmdb:net-zone:create'],
+              onClick: openCreate,
+            },
+          ]"
+        />
       </template>
-    </a-table>
+      <template #zoneType="{ row }">
+        <a-tag :color="row.zoneType === 'segment' ? 'blue' : 'geekblue'">
+          {{ zoneTypeLabel[row.zoneType] }}
+        </a-tag>
+      </template>
+      <template #cidr="{ row }">
+        <code v-if="row.cidr">{{ row.cidr }}</code>
+        <span v-else>-</span>
+      </template>
+      <template #description="{ row }">
+        {{ row.description || '-' }}
+      </template>
+      <template #action="{ row }">
+        <TableAction
+          :actions="[
+            {
+              label: '添加子级',
+              type: 'link',
+              icon: ACTION_ICON.ADD,
+              auth: ['cmdb:net-zone:create'],
+              onClick: openCreate.bind(null, row.id),
+            },
+            {
+              label: '编辑',
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['cmdb:net-zone:update'],
+              onClick: openEdit.bind(null, row),
+            },
+            {
+              label: '删除',
+              type: 'link',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['cmdb:net-zone:delete'],
+              popConfirm: {
+                title: '确认删除？（需先删除子级）',
+                okText: '删除',
+                cancelText: '取消',
+                confirm: handleDelete.bind(null, row),
+              },
+            },
+          ]"
+        />
+      </template>
+    </Grid>
 
     <a-modal
       v-model:open="editorOpen"

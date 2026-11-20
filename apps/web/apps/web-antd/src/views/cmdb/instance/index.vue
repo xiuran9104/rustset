@@ -1,5 +1,12 @@
 <script lang="ts" setup>
-import type { CmdbAttribute, CmdbInstance, CmdbModel, CmdbTopology, CmdbTopologyNode } from '#/api/cmdb';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type {
+  CmdbAttribute,
+  CmdbInstance,
+  CmdbModel,
+  CmdbTopology,
+  CmdbTopologyNode,
+} from '#/api/cmdb';
 
 import { computed, onMounted, ref, watch } from 'vue';
 
@@ -7,6 +14,7 @@ import { Page } from '@vben/common-ui';
 import { downloadFileFromBlobPart } from '@vben/utils';
 import { message } from 'ant-design-vue';
 
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import {
   createInstance,
   deleteInstance,
@@ -23,13 +31,14 @@ import { requestClient } from '#/api/request';
 const models = ref<CmdbModel[]>([]);
 const attributes = ref<CmdbAttribute[]>([]);
 const currentModelId = ref<number>();
-const rows = ref<CmdbInstance[]>([]);
 const total = ref(0);
-const pageNo = ref(1);
-const pageSize = 20;
-const keyword = ref('');
-const loading = ref(false);
-const selectedIds = ref<number[]>([]);
+const atomicImport = ref(false);
+const topologyVisible = ref(false);
+const topologyLoading = ref(false);
+const topologyDepth = ref(2);
+const topologyRoot = ref<CmdbInstance | null>(null);
+const topology = ref<CmdbTopology | null>(null);
+const topologySelectedId = ref<number>();
 
 const modalVisible = ref(false);
 const editing = ref<CmdbInstance | null>(null);
@@ -38,13 +47,6 @@ const batchModalVisible = ref(false);
 const batchSubmitting = ref(false);
 const batchAttributeCodes = ref<string[]>([]);
 const batchForm = ref<Record<string, any>>({});
-const atomicImport = ref(false);
-const topologyVisible = ref(false);
-const topologyLoading = ref(false);
-const topologyDepth = ref(2);
-const topologyRoot = ref<CmdbInstance | null>(null);
-const topology = ref<CmdbTopology | null>(null);
-const topologySelectedId = ref<number>();
 
 const currentModel = computed(() => models.value.find((m) => m.id === currentModelId.value));
 const batchAttributes = computed(() =>
@@ -106,57 +108,126 @@ const topologyLayout = computed(() => {
   return { edges, height, nodes, width };
 });
 
+/* ---------- 主列表：服务端分页；列由所选模型的属性定义动态生成 ---------- */
+async function queryInstances(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, unknown>,
+) {
+  if (!currentModelId.value) {
+    return { list: [] as CmdbInstance[], total: 0 };
+  }
+  try {
+    const result = await getInstancePage({
+      modelId: currentModelId.value,
+      pageNo: page.currentPage,
+      pageSize: page.pageSize,
+      keyword: String(formValues?.keyword ?? '').trim() || undefined,
+    });
+    total.value = result.total ?? 0;
+    return result;
+  } catch {
+    message.error('加载实例失败');
+    return { list: [] as CmdbInstance[], total: 0 };
+  }
+}
+
+// 列随选中模型变化：重建列数组后经 setGridOptions 交给 vxe（其内部会对
+// columns 变化执行 loadColumn），再 reload 重置到第一页加载。
+function buildGridColumns(): VxeTableGridOptions<CmdbInstance>['columns'] {
+  const visible = attributes.value.filter((attr) => attr.showInList);
+  const attrColumns = visible.slice(0, 10).map((attr) => ({
+    field: `attributes.${attr.code}`,
+    title: attr.name,
+    minWidth: attr.attrType === 'textarea' || attr.attrType === 'json' ? 200 : 140,
+    slots: { default: 'attr' },
+  }));
+  const hidden = visible.length - Math.min(visible.length, 10);
+  return [
+    { type: 'checkbox', width: 40 },
+    ...attrColumns,
+    ...(hidden > 0 ? [{ title: `…等 ${visible.length} 列`, width: 90 }] : []),
+    { field: 'updateTime', title: '更新时间', width: 170 },
+    {
+      field: 'action',
+      title: '操作',
+      width: 200,
+      fixed: 'right' as const,
+      slots: { default: 'action' },
+    },
+  ];
+}
+
+function attrOfColumn(field?: string): CmdbAttribute | undefined {
+  if (!field?.startsWith('attributes.')) return undefined;
+  const code = field.slice('attributes.'.length);
+  return attributes.value.find((attr) => attr.code === code);
+}
+
+/* ---------- 行选择（跨页保留，语义与原 row-selection 一致） ---------- */
+const checkedIds = ref<number[]>([]);
+function handleCheckboxChange({
+  records,
+  reserves,
+}: {
+  records: CmdbInstance[];
+  reserves?: CmdbInstance[];
+}) {
+  checkedIds.value = [...records, ...(reserves ?? [])].map((row) => row.id);
+}
+
+async function clearGridSelection() {
+  checkedIds.value = [];
+  await gridApi.grid?.clearCheckboxRow();
+  await gridApi.grid?.clearCheckboxReserve();
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '搜索实例属性内容...' },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    checkboxConfig: { reserve: true },
+    columns: buildGridColumns(),
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: {
+      // 模型就绪后由 watch(currentModelId) 触发首次加载
+      autoLoad: false,
+      ajax: { query: queryInstances },
+    },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<CmdbInstance>,
+  gridEvents: {
+    checkboxAll: handleCheckboxChange,
+    checkboxChange: handleCheckboxChange,
+  },
+});
+
+function refreshGrid() {
+  gridApi.query();
+}
+
 onMounted(async () => {
-  models.value = (await getModelList()) as any;
+  models.value = await getModelList();
   if (models.value.length) {
     currentModelId.value = models.value[0]!.id;
   }
 });
 
 watch(currentModelId, async (id) => {
-  rows.value = [];
-  selectedIds.value = [];
-  if (!id) return;
-  attributes.value = (await getAttributesByModel(id)) as any;
-  pageNo.value = 1;
-  await fetchRows();
-});
-
-async function fetchRows() {
-  if (!currentModelId.value) return;
-  loading.value = true;
-  try {
-    const result = (await getInstancePage({
-      modelId: currentModelId.value,
-      pageNo: pageNo.value,
-      pageSize,
-      keyword: keyword.value || undefined,
-    })) as any;
-    rows.value = result.list ?? [];
-    total.value = result.total ?? 0;
-  } catch {
-    message.error('加载实例失败');
-  } finally {
-    loading.value = false;
-  }
-}
-
-const tableColumns = computed(() => {
-  const visible = attributes.value.filter((attr) => attr.showInList);
-  const list = visible.slice(0, 10).map((attr) => ({
-    title: attr.name,
-    key: attr.code,
-    dataIndex: ['attributes', attr.code],
-    width: attr.attrType === 'textarea' || attr.attrType === 'json' ? 200 : 140,
-    ellipsis: true,
-  }));
-  const hidden = visible.length - Math.min(visible.length, 10);
-  return [
-    ...list,
-    { title: hidden > 0 ? `…等 ${visible.length} 列` : '', key: '__placeholder', width: 0 },
-    { title: '更新时间', dataIndex: 'updateTime', key: 'updateTime', width: 170 },
-    { title: '操作', key: 'actions', width: 200, fixed: 'right' as const },
-  ].filter((column) => column.key !== '__placeholder' || (column.title as string));
+  await clearGridSelection();
+  gridApi.grid?.loadData([]); // 与迁移前一致：切模型立即清空旧数据
+  attributes.value = id ? await getAttributesByModel(id) : [];
+  gridApi.setGridOptions({ columns: buildGridColumns() });
+  gridApi.reload();
 });
 
 function displayValue(record: CmdbInstance, attr: CmdbAttribute) {
@@ -223,10 +294,10 @@ async function submitBatchUpdate() {
   }
   batchSubmitting.value = true;
   try {
-    const result = await updateInstances(selectedIds.value, changes);
+    const result = await updateInstances(checkedIds.value, changes);
     message.success(`批量修改完成：更新 ${result.updated ?? 0} 条，未变化 ${result.unchanged ?? 0} 条`);
     batchModalVisible.value = false;
-    await fetchRows();
+    refreshGrid();
   } catch (error: any) {
     message.error(error?.message || '批量修改失败');
   } finally {
@@ -301,7 +372,7 @@ async function submit() {
       message.success('实例已创建');
     }
     modalVisible.value = false;
-    fetchRows();
+    refreshGrid();
   } catch (error: any) {
     message.error(error?.message || '保存失败');
   }
@@ -348,7 +419,7 @@ async function importCsv(file: File) {
       console.warn('import errors:', result.errors);
       message.warning('失败明细已输出到浏览器控制台（前 50 条）');
     }
-    fetchRows();
+    refreshGrid();
   } catch (error: any) {
     message.error(error?.message || '导入失败');
   }
@@ -359,17 +430,17 @@ async function removeOne(record: CmdbInstance) {
   try {
     await deleteInstance(record.id);
     message.success('已删除');
-    fetchRows();
+    refreshGrid();
   } catch (error: any) {
     message.error(error?.message || '删除失败');
   }
 }
 async function removeSelected() {
   try {
-    await deleteInstances(selectedIds.value);
-    message.success(`已删除 ${selectedIds.value.length} 条`);
-    selectedIds.value = [];
-    fetchRows();
+    await deleteInstances(checkedIds.value);
+    message.success(`已删除 ${checkedIds.value.length} 条`);
+    await clearGridSelection();
+    refreshGrid();
   } catch (error: any) {
     message.error(error?.message || '批量删除失败');
   }
@@ -382,379 +453,382 @@ function controlFor(attr: CmdbAttribute) {
 
 <template>
   <Page auto-content-height>
-    <div style="padding: 16px">
-      <a-page-header
-        title="实例管理"
-        sub-title="配置项（CI）台账 —— 表格与表单由所选模型的属性定义动态生成"
-        style="margin-bottom: 16px; padding: 0"
+    <a-page-header
+      title="实例管理"
+      sub-title="配置项（CI）台账 —— 表格与表单由所选模型的属性定义动态生成"
+      style="margin-bottom: 12px; padding: 0"
+    />
+    <a-alert
+      v-if="!models.length"
+      type="warning"
+      show-icon
+      message="还没有模型。请先到「模型管理」创建模型并定义属性。"
+      style="margin-bottom: 16px"
+    />
+    <a-space :size="16" style="margin-bottom: 8px" wrap>
+      <a-select
+        v-model:value="currentModelId"
+        :options="models.map((m) => ({ value: m.id, label: m.name }))"
+        placeholder="选择模型"
+        style="width: 220px"
+        show-search
+        option-filter-prop="label"
       />
+      <a-upload
+        :show-upload-list="false"
+        :before-upload="importCsv"
+        accept=".csv,text/csv"
+        :disabled="!currentModelId || !attributes.length"
+      >
+        <a-button v-access:code="['cmdb:instance:create']" :disabled="!currentModelId || !attributes.length">导入 CSV</a-button>
+      </a-upload>
+      <a-tooltip title="开启后整份文件在一个事务中提交，任一行失败都会全部回滚">
+        <a-space size="small">
+          <a-switch v-model:checked="atomicImport" :disabled="!currentModelId || !attributes.length" />
+          <span>原子导入</span>
+        </a-space>
+      </a-tooltip>
+    </a-space>
+
+    <Grid>
+      <template #toolbar-tools>
+        <TableAction
+          :actions="[
+            {
+              label: '导出 CSV',
+              icon: ACTION_ICON.DOWNLOAD,
+              disabled: !currentModelId || total === 0,
+              onClick: exportCsv,
+            },
+            {
+              label: '下载模板',
+              icon: ACTION_ICON.DOWNLOAD,
+              auth: ['cmdb:instance:create'],
+              disabled: !currentModelId || !attributes.length,
+              onClick: downloadTemplate,
+            },
+            {
+              label: `新建${currentModel?.name || '实例'}`,
+              type: 'primary',
+              icon: ACTION_ICON.ADD,
+              auth: ['cmdb:instance:create'],
+              disabled: !currentModelId || !attributes.length,
+              onClick: openCreate,
+            },
+            {
+              label: `批量修改（${checkedIds.length}）`,
+              auth: ['cmdb:instance:update'],
+              ifShow: () => checkedIds.length > 0,
+              onClick: openBatchUpdate,
+            },
+            {
+              label: '批量删除',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['cmdb:instance:delete'],
+              ifShow: () => checkedIds.length > 0,
+              popConfirm: {
+                title: `确认删除选中的 ${checkedIds.length} 条实例？`,
+                confirm: removeSelected,
+              },
+            },
+          ]"
+        />
+      </template>
+      <template #attr="{ row, column }">
+        <span
+          v-if="attrOfColumn(column.field)"
+          :style="{ color: attrOfColumn(column.field)?.color || undefined }"
+        >
+          {{ displayValue(row, attrOfColumn(column.field)!) }}
+        </span>
+      </template>
+      <template #action="{ row }">
+        <TableAction
+          :actions="[
+            {
+              label: '拓扑',
+              type: 'link',
+              icon: ACTION_ICON.VIEW,
+              auth: ['cmdb:instance:query'],
+              onClick: openTopology.bind(null, row),
+            },
+            {
+              label: '编辑',
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['cmdb:instance:update'],
+              onClick: openEdit.bind(null, row),
+            },
+            {
+              label: '删除',
+              type: 'link',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['cmdb:instance:delete'],
+              popConfirm: {
+                title: '确认删除该实例？',
+                okText: '删除',
+                cancelText: '取消',
+                confirm: removeOne.bind(null, row),
+              },
+            },
+          ]"
+        />
+      </template>
+    </Grid>
+
+    <!-- 动态表单 -->
+    <a-modal
+      v-model:open="modalVisible"
+      :title="editing ? `编辑${currentModel?.name ?? '实例'}` : `新建${currentModel?.name ?? '实例'}`"
+      @ok="submit"
+      width="720px"
+    >
+      <a-form v-if="form" layout="vertical">
+        <a-row :gutter="16">
+          <a-col v-for="attr in attributes" :key="attr.code" :span="attr.attrType === 'textarea' || attr.attrType === 'json' ? 24 : 8">
+            <a-form-item :label="attr.name + (attr.required ? ' *' : '')">
+              <a-input v-if="controlFor(attr) === 'text' || controlFor(attr) === 'link'" v-model:value="form[attr.code]" />
+              <a-input-password v-else-if="controlFor(attr) === 'password'" v-model:value="form[attr.code]" />
+              <a-textarea v-else-if="controlFor(attr) === 'textarea'" v-model:value="form[attr.code]" :rows="2" />
+              <a-input-number v-else-if="controlFor(attr) === 'number' || controlFor(attr) === 'float'" v-model:value="form[attr.code]" style="width: 100%" />
+              <a-switch v-else-if="controlFor(attr) === 'bool'" v-model:checked="form[attr.code]" />
+              <a-date-picker
+                v-else-if="controlFor(attr) === 'date'"
+                v-model:value="form[attr.code]"
+                value-format="YYYY-MM-DD"
+                style="width: 100%"
+              />
+              <a-date-picker
+                v-else-if="controlFor(attr) === 'datetime'"
+                v-model:value="form[attr.code]"
+                value-format="YYYY-MM-DD HH:mm:ss"
+                show-time
+                style="width: 100%"
+              />
+              <a-select
+                v-else-if="controlFor(attr) === 'select'"
+                v-model:value="form[attr.code]"
+                :options="(attr.choices ?? []).map((c) => ({ value: c.value, label: c.label }))"
+                allow-clear
+              />
+              <a-select
+                v-else-if="controlFor(attr) === 'multi_select'"
+                v-model:value="form[attr.code]"
+                :options="(attr.choices ?? []).map((c) => ({ value: c.value, label: c.label }))"
+                mode="multiple"
+                allow-clear
+              />
+              <a-textarea
+                v-else-if="controlFor(attr) === 'json'"
+                v-model:value="form[attr.code]"
+                :rows="3"
+                placeholder="JSON 对象或数组，例如 {&quot;key&quot;: &quot;value&quot;}"
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
+
+    <a-modal
+      v-model:open="batchModalVisible"
+      :title="`批量修改 ${checkedIds.length} 条${currentModel?.name ?? '实例'}`"
+      :confirm-loading="batchSubmitting"
+      :ok-button-props="{ disabled: !batchAttributeCodes.length }"
+      ok-text="应用修改"
+      width="720px"
+      @ok="submitBatchUpdate"
+    >
       <a-alert
-        v-if="!models.length"
-        type="warning"
+        type="info"
         show-icon
-        message="还没有模型。请先到「模型管理」创建模型并定义属性。"
+        message="只修改已选择的字段；留空会清除可选字段，必填字段留空将拒绝整批操作。"
         style="margin-bottom: 16px"
       />
-      <a-space :size="16" style="margin-bottom: 16px" wrap>
+      <a-form layout="vertical">
+        <a-form-item label="选择要修改的字段" required>
+          <a-select
+            v-model:value="batchAttributeCodes"
+            mode="multiple"
+            :options="attributes.map((attr) => ({ value: attr.code, label: attr.name }))"
+            placeholder="可选择一个或多个字段"
+            @change="changeBatchAttributes"
+          />
+        </a-form-item>
+        <a-row :gutter="16">
+          <a-col v-for="attr in batchAttributes" :key="attr.code" :span="attr.attrType === 'textarea' || attr.attrType === 'json' ? 24 : 12">
+            <a-form-item :label="attr.name + (attr.required ? ' *' : '')">
+              <a-input v-if="controlFor(attr) === 'text' || controlFor(attr) === 'link'" v-model:value="batchForm[attr.code]" allow-clear />
+              <a-input-password v-else-if="controlFor(attr) === 'password'" v-model:value="batchForm[attr.code]" />
+              <a-textarea v-else-if="controlFor(attr) === 'textarea'" v-model:value="batchForm[attr.code]" :rows="2" allow-clear />
+              <a-input-number v-else-if="controlFor(attr) === 'number' || controlFor(attr) === 'float'" v-model:value="batchForm[attr.code]" style="width: 100%" />
+              <a-select
+                v-else-if="controlFor(attr) === 'bool'"
+                v-model:value="batchForm[attr.code]"
+                :options="[{ value: true, label: '是' }, { value: false, label: '否' }]"
+                allow-clear
+                placeholder="选择是或否"
+              />
+              <a-date-picker
+                v-else-if="controlFor(attr) === 'date'"
+                v-model:value="batchForm[attr.code]"
+                value-format="YYYY-MM-DD"
+                allow-clear
+                style="width: 100%"
+              />
+              <a-date-picker
+                v-else-if="controlFor(attr) === 'datetime'"
+                v-model:value="batchForm[attr.code]"
+                value-format="YYYY-MM-DD HH:mm:ss"
+                show-time
+                allow-clear
+                style="width: 100%"
+              />
+              <a-select
+                v-else-if="controlFor(attr) === 'select'"
+                v-model:value="batchForm[attr.code]"
+                :options="(attr.choices ?? []).map((choice) => ({ value: choice.value, label: choice.label }))"
+                allow-clear
+              />
+              <a-select
+                v-else-if="controlFor(attr) === 'multi_select'"
+                v-model:value="batchForm[attr.code]"
+                :options="(attr.choices ?? []).map((choice) => ({ value: choice.value, label: choice.label }))"
+                mode="multiple"
+                allow-clear
+              />
+              <a-textarea
+                v-else-if="controlFor(attr) === 'json'"
+                v-model:value="batchForm[attr.code]"
+                :rows="3"
+                placeholder="JSON 对象或数组；留空表示清除"
+                allow-clear
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
+
+    <a-drawer
+      v-model:open="topologyVisible"
+      title="配置项关系拓扑"
+      width="1040"
+    >
+      <a-space wrap style="margin-bottom: 12px">
+        <a-tag color="blue">根实例 #{{ topologyRoot?.id }}</a-tag>
+        <span>展开深度</span>
         <a-select
-          v-model:value="currentModelId"
-          :options="models.map((m) => ({ value: m.id, label: m.name }))"
-          placeholder="选择模型"
-          style="width: 220px"
-          show-search
-          option-filter-prop="label"
+          v-model:value="topologyDepth"
+          :options="[1, 2, 3, 4].map((value) => ({ value, label: `${value} 层` }))"
+          style="width: 90px"
+          @change="fetchTopology"
         />
-        <a-input-search
-          v-model:value="keyword"
-          placeholder="搜索实例属性内容..."
-          style="width: 280px"
-          allow-clear
-          @search="() => { pageNo = 1; fetchRows(); }"
-        />
-        <a-button @click="fetchRows">刷新</a-button>
-        <a-button :disabled="!currentModelId || !rows.length" @click="exportCsv">导出 CSV</a-button>
-        <a-button v-access:code="['cmdb:instance:create']" :disabled="!currentModelId || !attributes.length" @click="downloadTemplate">下载模板</a-button>
-        <a-upload
-          :show-upload-list="false"
-          :before-upload="importCsv"
-          accept=".csv,text/csv"
-          :disabled="!currentModelId || !attributes.length"
-        >
-          <a-button v-access:code="['cmdb:instance:create']" :disabled="!currentModelId || !attributes.length">导入 CSV</a-button>
-        </a-upload>
-        <a-tooltip title="开启后整份文件在一个事务中提交，任一行失败都会全部回滚">
-          <a-space size="small">
-            <a-switch v-model:checked="atomicImport" :disabled="!currentModelId || !attributes.length" />
-            <span>原子导入</span>
-          </a-space>
-        </a-tooltip>
-        <a-button
-          v-access:code="['cmdb:instance:create']"
-          type="primary"
-          :disabled="!currentModelId || !attributes.length"
-          @click="openCreate"
-        >
-          新建{{ currentModel?.name || '实例' }}
-        </a-button>
-        <a-button
-          v-if="selectedIds.length"
-          v-access:code="['cmdb:instance:update']"
-          @click="openBatchUpdate"
-        >
-          批量修改（{{ selectedIds.length }}）
-        </a-button>
-        <a-popconfirm
-          v-if="selectedIds.length"
-          :title="`确认删除选中的 ${selectedIds.length} 条实例？`"
-          @confirm="removeSelected"
-        >
-          <a-button v-access:code="['cmdb:instance:delete']" danger>批量删除</a-button>
-        </a-popconfirm>
+        <a-button :loading="topologyLoading" @click="fetchTopology">刷新</a-button>
+        <span v-if="topology" style="color: var(--ant-color-text-secondary)">
+          {{ topology.nodes.length }} 个节点 · {{ topology.edges.length }} 条关系
+        </span>
       </a-space>
 
-      <a-table
-        :columns="tableColumns"
-        :data-source="rows"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :row-selection="{ selectedRowKeys: selectedIds, onChange: (keys: any) => (selectedIds = keys) }"
-        :pagination="{
-          current: pageNo,
-          pageSize,
-          total,
-          showTotal: (t: number) => `共 ${t} 条`,
-          onChange: (p: number) => { pageNo = p; fetchRows(); },
-        }"
-        :scroll="{ x: 1200 }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key !== 'actions' && column.key !== 'updateTime'">
-            <template v-if="column.key && attributes.find((a) => a.code === column.key)">
-              <span :style="{ color: attributes.find((a) => a.code === column.key)?.color || undefined }">
-                {{ displayValue(record, attributes.find((a) => a.code === column.key)!) }}
-              </span>
-            </template>
-          </template>
-          <template v-if="column.key === 'updateTime'">{{ record.updateTime }}</template>
-          <template v-if="column.key === 'actions'">
-            <a-space>
-              <a-button
-                v-access:code="['cmdb:instance:query']"
-                type="link"
-                size="small"
-                @click="openTopology(record)"
-              >
-                拓扑
-              </a-button>
-              <a-button
-                v-access:code="['cmdb:instance:update']"
-                type="link"
-                size="small"
-                @click="openEdit(record)"
-              >
-                编辑
-              </a-button>
-              <a-popconfirm title="确认删除该实例？" ok-text="删除" ok-type="danger" cancel-text="取消" @confirm="removeOne(record)">
-                <a-button v-access:code="['cmdb:instance:delete']" type="link" size="small" danger>删除</a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
-        </template>
-      </a-table>
+      <a-alert
+        v-if="topology?.truncated"
+        type="warning"
+        show-icon
+        message="拓扑已达到 80 个节点或关系数量上限，请降低深度或从其他节点继续查看。"
+        style="margin-bottom: 12px"
+      />
 
-      <!-- 动态表单 -->
-      <a-modal
-        v-model:open="modalVisible"
-        :title="editing ? `编辑${currentModel?.name ?? '实例'}` : `新建${currentModel?.name ?? '实例'}`"
-        @ok="submit"
-        width="720px"
-      >
-        <a-form v-if="form" layout="vertical">
-          <a-row :gutter="16">
-            <a-col v-for="attr in attributes" :key="attr.code" :span="attr.attrType === 'textarea' || attr.attrType === 'json' ? 24 : 8">
-              <a-form-item :label="attr.name + (attr.required ? ' *' : '')">
-                <a-input v-if="controlFor(attr) === 'text' || controlFor(attr) === 'link'" v-model:value="form[attr.code]" />
-                <a-input-password v-else-if="controlFor(attr) === 'password'" v-model:value="form[attr.code]" />
-                <a-textarea v-else-if="controlFor(attr) === 'textarea'" v-model:value="form[attr.code]" :rows="2" />
-                <a-input-number v-else-if="controlFor(attr) === 'number' || controlFor(attr) === 'float'" v-model:value="form[attr.code]" style="width: 100%" />
-                <a-switch v-else-if="controlFor(attr) === 'bool'" v-model:checked="form[attr.code]" />
-                <a-date-picker
-                  v-else-if="controlFor(attr) === 'date'"
-                  v-model:value="form[attr.code]"
-                  value-format="YYYY-MM-DD"
-                  style="width: 100%"
-                />
-                <a-date-picker
-                  v-else-if="controlFor(attr) === 'datetime'"
-                  v-model:value="form[attr.code]"
-                  value-format="YYYY-MM-DD HH:mm:ss"
-                  show-time
-                  style="width: 100%"
-                />
-                <a-select
-                  v-else-if="controlFor(attr) === 'select'"
-                  v-model:value="form[attr.code]"
-                  :options="(attr.choices ?? []).map((c) => ({ value: c.value, label: c.label }))"
-                  allow-clear
-                />
-                <a-select
-                  v-else-if="controlFor(attr) === 'multi_select'"
-                  v-model:value="form[attr.code]"
-                  :options="(attr.choices ?? []).map((c) => ({ value: c.value, label: c.label }))"
-                  mode="multiple"
-                  allow-clear
-                />
-                <a-textarea
-                  v-else-if="controlFor(attr) === 'json'"
-                  v-model:value="form[attr.code]"
-                  :rows="3"
-                  placeholder="JSON 对象或数组，例如 {&quot;key&quot;: &quot;value&quot;}"
-                />
-              </a-form-item>
-            </a-col>
-          </a-row>
-        </a-form>
-      </a-modal>
-
-      <a-modal
-        v-model:open="batchModalVisible"
-        :title="`批量修改 ${selectedIds.length} 条${currentModel?.name ?? '实例'}`"
-        :confirm-loading="batchSubmitting"
-        :ok-button-props="{ disabled: !batchAttributeCodes.length }"
-        ok-text="应用修改"
-        width="720px"
-        @ok="submitBatchUpdate"
-      >
-        <a-alert
-          type="info"
-          show-icon
-          message="只修改已选择的字段；留空会清除可选字段，必填字段留空将拒绝整批操作。"
-          style="margin-bottom: 16px"
-        />
-        <a-form layout="vertical">
-          <a-form-item label="选择要修改的字段" required>
-            <a-select
-              v-model:value="batchAttributeCodes"
-              mode="multiple"
-              :options="attributes.map((attr) => ({ value: attr.code, label: attr.name }))"
-              placeholder="可选择一个或多个字段"
-              @change="changeBatchAttributes"
-            />
-          </a-form-item>
-          <a-row :gutter="16">
-            <a-col v-for="attr in batchAttributes" :key="attr.code" :span="attr.attrType === 'textarea' || attr.attrType === 'json' ? 24 : 12">
-              <a-form-item :label="attr.name + (attr.required ? ' *' : '')">
-                <a-input v-if="controlFor(attr) === 'text' || controlFor(attr) === 'link'" v-model:value="batchForm[attr.code]" allow-clear />
-                <a-input-password v-else-if="controlFor(attr) === 'password'" v-model:value="batchForm[attr.code]" />
-                <a-textarea v-else-if="controlFor(attr) === 'textarea'" v-model:value="batchForm[attr.code]" :rows="2" allow-clear />
-                <a-input-number v-else-if="controlFor(attr) === 'number' || controlFor(attr) === 'float'" v-model:value="batchForm[attr.code]" style="width: 100%" />
-                <a-select
-                  v-else-if="controlFor(attr) === 'bool'"
-                  v-model:value="batchForm[attr.code]"
-                  :options="[{ value: true, label: '是' }, { value: false, label: '否' }]"
-                  allow-clear
-                  placeholder="选择是或否"
-                />
-                <a-date-picker
-                  v-else-if="controlFor(attr) === 'date'"
-                  v-model:value="batchForm[attr.code]"
-                  value-format="YYYY-MM-DD"
-                  allow-clear
-                  style="width: 100%"
-                />
-                <a-date-picker
-                  v-else-if="controlFor(attr) === 'datetime'"
-                  v-model:value="batchForm[attr.code]"
-                  value-format="YYYY-MM-DD HH:mm:ss"
-                  show-time
-                  allow-clear
-                  style="width: 100%"
-                />
-                <a-select
-                  v-else-if="controlFor(attr) === 'select'"
-                  v-model:value="batchForm[attr.code]"
-                  :options="(attr.choices ?? []).map((choice) => ({ value: choice.value, label: choice.label }))"
-                  allow-clear
-                />
-                <a-select
-                  v-else-if="controlFor(attr) === 'multi_select'"
-                  v-model:value="batchForm[attr.code]"
-                  :options="(attr.choices ?? []).map((choice) => ({ value: choice.value, label: choice.label }))"
-                  mode="multiple"
-                  allow-clear
-                />
-                <a-textarea
-                  v-else-if="controlFor(attr) === 'json'"
-                  v-model:value="batchForm[attr.code]"
-                  :rows="3"
-                  placeholder="JSON 对象或数组；留空表示清除"
-                  allow-clear
-                />
-              </a-form-item>
-            </a-col>
-          </a-row>
-        </a-form>
-      </a-modal>
-
-      <a-drawer
-        v-model:open="topologyVisible"
-        title="配置项关系拓扑"
-        width="1040"
-      >
-        <a-space wrap style="margin-bottom: 12px">
-          <a-tag color="blue">根实例 #{{ topologyRoot?.id }}</a-tag>
-          <span>展开深度</span>
-          <a-select
-            v-model:value="topologyDepth"
-            :options="[1, 2, 3, 4].map((value) => ({ value, label: `${value} 层` }))"
-            style="width: 90px"
-            @change="fetchTopology"
-          />
-          <a-button :loading="topologyLoading" @click="fetchTopology">刷新</a-button>
-          <span v-if="topology" style="color: var(--ant-color-text-secondary)">
-            {{ topology.nodes.length }} 个节点 · {{ topology.edges.length }} 条关系
-          </span>
-        </a-space>
-
-        <a-alert
-          v-if="topology?.truncated"
-          type="warning"
-          show-icon
-          message="拓扑已达到 80 个节点或关系数量上限，请降低深度或从其他节点继续查看。"
-          style="margin-bottom: 12px"
-        />
-
-        <a-space v-if="topologyModels.length" wrap style="margin-bottom: 12px">
-          <span style="color: var(--ant-color-text-secondary)">模型图例：</span>
-          <a-tag
-            v-for="model in topologyModels"
-            :key="model.code"
-            :color="topologyColor(model.code)"
-          >
-            {{ model.name }}
-          </a-tag>
-        </a-space>
-
-        <a-spin :spinning="topologyLoading">
-          <div class="topology-canvas">
-            <a-empty
-              v-if="topology && topology.nodes.length === 1 && !topology.edges.length"
-              description="该实例尚未建立关系"
-              class="topology-empty"
-            />
-            <svg
-              v-if="topology"
-              :viewBox="`0 0 ${topologyLayout.width} ${topologyLayout.height}`"
-              role="img"
-              aria-label="配置项关系拓扑"
-            >
-              <defs>
-                <marker id="topology-arrow" marker-width="8" marker-height="8" ref-x="8" ref-y="4" orient="auto">
-                  <path d="M0,0 L8,4 L0,8 Z" fill="#94a3b8" />
-                </marker>
-              </defs>
-              <g v-for="edge in topologyLayout.edges" :key="edge.id">
-                <line
-                  :x1="edge.x1"
-                  :y1="edge.y1"
-                  :x2="edge.x2"
-                  :y2="edge.y2"
-                  stroke="#94a3b8"
-                  stroke-width="1.6"
-                  marker-end="url(#topology-arrow)"
-                />
-                <text
-                  v-if="topologyLayout.edges.length <= 40"
-                  :x="edge.labelX"
-                  :y="edge.labelY"
-                  class="topology-edge-label"
-                  text-anchor="middle"
-                >
-                  {{ topologyLabel(edge.relation, 16) }}
-                </text>
-              </g>
-              <g
-                v-for="node in topologyLayout.nodes"
-                :key="node.id"
-                class="topology-node"
-                :transform="`translate(${node.x - 70}, ${node.y - 27})`"
-                @click="topologySelectedId = node.id"
-              >
-                <rect
-                  width="140"
-                  height="54"
-                  rx="9"
-                  :fill="topologyColor(node.modelCode)"
-                  :stroke="node.id === topologySelectedId ? '#faad14' : node.root ? '#10239e' : '#fff'"
-                  :stroke-width="node.id === topologySelectedId || node.root ? 4 : 2"
-                />
-                <text x="70" y="22" text-anchor="middle" class="topology-node-title">
-                  {{ topologyLabel(node.label) }}
-                </text>
-                <text x="70" y="41" text-anchor="middle" class="topology-node-model">
-                  {{ topologyLabel(node.modelName, 20) }} · #{{ node.id }}
-                </text>
-              </g>
-            </svg>
-          </div>
-        </a-spin>
-
-        <a-descriptions
-          v-if="topologySelectedNode"
-          title="节点详情"
-          :column="4"
-          bordered
-          size="small"
-          style="margin-top: 16px"
+      <a-space v-if="topologyModels.length" wrap style="margin-bottom: 12px">
+        <span style="color: var(--ant-color-text-secondary)">模型图例：</span>
+        <a-tag
+          v-for="model in topologyModels"
+          :key="model.code"
+          :color="topologyColor(model.code)"
         >
-          <a-descriptions-item label="实例">#{{ topologySelectedNode.id }}</a-descriptions-item>
-          <a-descriptions-item label="标识">{{ topologySelectedNode.label }}</a-descriptions-item>
-          <a-descriptions-item label="模型">{{ topologySelectedNode.modelName }}</a-descriptions-item>
-          <a-descriptions-item label="距离">{{ topologySelectedNode.depth }} 层</a-descriptions-item>
-        </a-descriptions>
-      </a-drawer>
-    </div>
+          {{ model.name }}
+        </a-tag>
+      </a-space>
+
+      <a-spin :spinning="topologyLoading">
+        <div class="topology-canvas">
+          <a-empty
+            v-if="topology && topology.nodes.length === 1 && !topology.edges.length"
+            description="该实例尚未建立关系"
+            class="topology-empty"
+          />
+          <svg
+            v-if="topology"
+            :viewBox="`0 0 ${topologyLayout.width} ${topologyLayout.height}`"
+            role="img"
+            aria-label="配置项关系拓扑"
+          >
+            <defs>
+              <marker id="topology-arrow" marker-width="8" marker-height="8" ref-x="8" ref-y="4" orient="auto">
+                <path d="M0,0 L8,4 L0,8 Z" fill="#94a3b8" />
+              </marker>
+            </defs>
+            <g v-for="edge in topologyLayout.edges" :key="edge.id">
+              <line
+                :x1="edge.x1"
+                :y1="edge.y1"
+                :x2="edge.x2"
+                :y2="edge.y2"
+                stroke="#94a3b8"
+                stroke-width="1.6"
+                marker-end="url(#topology-arrow)"
+              />
+              <text
+                v-if="topologyLayout.edges.length <= 40"
+                :x="edge.labelX"
+                :y="edge.labelY"
+                class="topology-edge-label"
+                text-anchor="middle"
+              >
+                {{ topologyLabel(edge.relation, 16) }}
+              </text>
+            </g>
+            <g
+              v-for="node in topologyLayout.nodes"
+              :key="node.id"
+              class="topology-node"
+              :transform="`translate(${node.x - 70}, ${node.y - 27})`"
+              @click="topologySelectedId = node.id"
+            >
+              <rect
+                width="140"
+                height="54"
+                rx="9"
+                :fill="topologyColor(node.modelCode)"
+                :stroke="node.id === topologySelectedId ? '#faad14' : node.root ? '#10239e' : '#fff'"
+                :stroke-width="node.id === topologySelectedId || node.root ? 4 : 2"
+              />
+              <text x="70" y="22" text-anchor="middle" class="topology-node-title">
+                {{ topologyLabel(node.label) }}
+              </text>
+              <text x="70" y="41" text-anchor="middle" class="topology-node-model">
+                {{ topologyLabel(node.modelName, 20) }} · #{{ node.id }}
+              </text>
+            </g>
+          </svg>
+        </div>
+      </a-spin>
+
+      <a-descriptions
+        v-if="topologySelectedNode"
+        title="节点详情"
+        :column="4"
+        bordered
+        size="small"
+        style="margin-top: 16px"
+      >
+        <a-descriptions-item label="实例">#{{ topologySelectedNode.id }}</a-descriptions-item>
+        <a-descriptions-item label="标识">{{ topologySelectedNode.label }}</a-descriptions-item>
+        <a-descriptions-item label="模型">{{ topologySelectedNode.modelName }}</a-descriptions-item>
+        <a-descriptions-item label="距离">{{ topologySelectedNode.depth }} 层</a-descriptions-item>
+      </a-descriptions>
+    </a-drawer>
   </Page>
 </template>
 

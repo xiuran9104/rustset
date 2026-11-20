@@ -1,12 +1,14 @@
 <script lang="ts" setup>
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { CmdbAttribute, CmdbModel } from '#/api/cmdb';
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 
 import { message } from 'ant-design-vue';
 
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import {
   ATTR_TYPES,
   createAttribute,
@@ -21,8 +23,6 @@ import {
   updateModel,
 } from '#/api/cmdb';
 
-const models = ref<CmdbModel[]>([]);
-const loading = ref(false);
 const drawerVisible = ref(false);
 const editing = ref<CmdbModel | null>(null);
 const modelForm = ref<CmdbModel>(defaultModel());
@@ -52,17 +52,68 @@ function defaultAttr(): CmdbAttribute {
   };
 }
 
-async function fetchModels() {
-  loading.value = true;
-  try {
-    models.value = (await getModelList()) as any;
-  } catch {
-    message.error('加载模型失败');
-  } finally {
-    loading.value = false;
-  }
+// 模型后端为全量 list 接口：query 内按关键字过滤 + 切片分页。
+async function queryModels(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, unknown>,
+) {
+  const all = await getModelList();
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const filtered = keyword
+    ? all.filter((m) => `${m.name} ${m.code}`.toLowerCase().includes(keyword))
+    : all;
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: filtered.slice(start, start + page.pageSize),
+    total: filtered.length,
+  };
 }
-onMounted(fetchModels);
+
+/* ---------- 模型主表 Grid（字段明细子表保留在下方属性管理抽屉内） ---------- */
+const [ModelGrid, modelGridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '搜索模型名称/编码' },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { field: 'name', title: '模型名称', width: 150, slots: { default: 'name' } },
+      { field: 'code', title: '编码', width: 130 },
+      { field: 'uniqueKey', title: '唯一键', width: 110, slots: { default: 'uniqueKey' } },
+      { field: 'attributeCount', title: '属性数', width: 80 },
+      { field: 'instanceCount', title: '实例数', width: 80 },
+      { field: 'description', title: '说明', minWidth: 200 },
+      { field: 'sort', title: '排序', width: 70 },
+      {
+        field: 'action',
+        title: '操作',
+        width: 260,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    pagerConfig: { pageSize: 20 },
+    proxyConfig: { ajax: { query: queryModels } },
+    rowConfig: { keyField: 'id', isHover: true },
+    showOverflow: true,
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<CmdbModel>,
+  gridEvents: {},
+});
+
+function fetchModels() {
+  modelGridApi.query();
+}
 
 function openCreate() {
   editing.value = null;
@@ -247,17 +298,6 @@ const attrTypeOptions = ATTR_TYPES;
 const needsChoices = computed(
   () => newAttr.value.attrType === 'select' || newAttr.value.attrType === 'multi_select',
 );
-
-const columns = [
-  { title: '模型名称', dataIndex: 'name', key: 'name', width: 150 },
-  { title: '编码', dataIndex: 'code', key: 'code', width: 130 },
-  { title: '唯一键', dataIndex: 'uniqueKey', key: 'uniqueKey', width: 110 },
-  { title: '属性数', dataIndex: 'attributeCount', key: 'attributeCount', width: 80 },
-  { title: '实例数', dataIndex: 'instanceCount', key: 'instanceCount', width: 80 },
-  { title: '说明', dataIndex: 'description', key: 'description', ellipsis: true },
-  { title: '排序', dataIndex: 'sort', key: 'sort', width: 70 },
-  { title: '操作', key: 'actions', width: 260, fixed: 'right' },
-];
 </script>
 
 <template>
@@ -268,62 +308,62 @@ const columns = [
         sub-title="自定义 CMDB 模型与属性（参考 veops/cmdb）"
         style="margin-bottom: 16px; padding: 0"
       />
-      <a-space :size="16" style="margin-bottom: 16px">
-        <a-button v-access:code="['cmdb:model:create']" type="primary" @click="openCreate">
-          新建模型
-        </a-button>
-        <a-button @click="fetchModels">刷新</a-button>
-      </a-space>
-      <a-table
-        :columns="columns"
-        :data-source="models"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :pagination="{ pageSize: 20 }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'name'">
-            <Icon :icon="record.icon || 'lucide:box'" style="margin-right: 6px; color: var(--ant-color-primary)" />
-            {{ record.name }}
-          </template>
-          <template v-if="column.key === 'uniqueKey'">
-            <a-tag v-if="record.uniqueKey" color="blue">{{ record.uniqueKey }}</a-tag>
-            <span v-else>-</span>
-          </template>
-          <template v-if="column.key === 'actions'">
-            <a-space>
-              <a-button
-                v-access:code="['cmdb:model:query']"
-                type="link"
-                size="small"
-                @click="openAttributes(record)"
-              >
-                属性管理
-              </a-button>
-              <a-button
-                v-access:code="['cmdb:model:update']"
-                type="link"
-                size="small"
-                @click="openEdit(record)"
-              >
-                编辑
-              </a-button>
-              <a-popconfirm
-                title="确认删除该模型？（需先清空其实例）"
-                ok-text="删除"
-                ok-type="danger"
-                cancel-text="取消"
-                @confirm="removeModel(record)"
-              >
-                <a-button v-access:code="['cmdb:model:delete']" type="link" size="small" danger>
-                  删除
-                </a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
+      <ModelGrid table-title="模型列表">
+        <template #toolbar-tools>
+          <TableAction
+            :actions="[
+              {
+                label: '新建模型',
+                type: 'primary',
+                icon: ACTION_ICON.ADD,
+                auth: ['cmdb:model:create'],
+                onClick: openCreate,
+              },
+            ]"
+          />
         </template>
-      </a-table>
+        <template #name="{ row }">
+          <Icon :icon="row.icon || 'lucide:box'" style="margin-right: 6px; color: var(--ant-color-primary)" />
+          {{ row.name }}
+        </template>
+        <template #uniqueKey="{ row }">
+          <a-tag v-if="row.uniqueKey" color="blue">{{ row.uniqueKey }}</a-tag>
+          <span v-else>-</span>
+        </template>
+        <template #action="{ row }">
+          <TableAction
+            :actions="[
+              {
+                label: '属性管理',
+                type: 'link',
+                icon: ACTION_ICON.VIEW,
+                auth: ['cmdb:model:query'],
+                onClick: openAttributes.bind(null, row),
+              },
+              {
+                label: '编辑',
+                type: 'link',
+                icon: ACTION_ICON.EDIT,
+                auth: ['cmdb:model:update'],
+                onClick: openEdit.bind(null, row),
+              },
+              {
+                label: '删除',
+                type: 'link',
+                danger: true,
+                icon: ACTION_ICON.DELETE,
+                auth: ['cmdb:model:delete'],
+                popConfirm: {
+                  title: '确认删除该模型？（需先清空其实例）',
+                  okText: '删除',
+                  cancelText: '取消',
+                  confirm: removeModel.bind(null, row),
+                },
+              },
+            ]"
+          />
+        </template>
+      </ModelGrid>
 
       <!-- 模型编辑 -->
       <a-modal
@@ -372,7 +412,7 @@ const columns = [
         </a-form>
       </a-modal>
 
-      <!-- 属性管理抽屉 -->
+      <!-- 属性管理抽屉（字段明细子表：内联编辑密集，保留 a-table 原样） -->
       <a-drawer
         v-model:open="attrDrawerVisible"
         :title="`属性管理 · ${currentModel?.name ?? ''}`"

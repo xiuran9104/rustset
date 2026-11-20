@@ -1,10 +1,13 @@
 <script lang="ts" setup>
-import { computed, onActivated, onMounted, ref } from 'vue';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+
+import { computed, onActivated, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 import { message } from 'ant-design-vue';
 
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { getCloudPlatformList, getCloudZoneList } from '#/api/scan/cloud-platform';
 import { getBusinessApplicationList } from '#/api/scan/business-application';
 import { getSimpleUserList } from '#/api/system/user';
@@ -22,7 +25,6 @@ import {
   updatePhysicalResource,
 } from '#/api/scan/physical-resource';
 
-import { useLocalTableSearch } from '../../composables/useLocalTableSearch';
 import PhysicalNetworkFields from './PhysicalNetworkFields.vue';
 
 const props = defineProps<{ fixedResourceType: 'cloud' | 'physical' }>();
@@ -71,6 +73,7 @@ interface Resource {
   management_ip?: string;
   business_ip?: string;
   network_cidr?: string;
+  expire_at?: string;
   gateway?: string;
   vlan_id?: string;
   dns_servers?: string;
@@ -100,7 +103,6 @@ const pageMeta = computed(() =>
 );
 
 const data = ref<Resource[]>([]);
-const loading = ref(false);
 const modalVisible = ref(false);
 const editingId = ref<number | undefined>();
 const rooms = ref<any[]>([]);
@@ -108,12 +110,6 @@ const applications = ref<any[]>([]);
 const platforms = ref<any[]>([]);
 const zones = ref<any[]>([]);
 const users = ref<any[]>([]);
-const { filteredRows, searchText } = useLocalTableSearch(data, [
-  'ecs_name',
-  'cloud_region',
-  'customer_name',
-  'ip_address',
-]);
 
 const emptyForm = (): Resource => ({
   resource_type: props.fixedResourceType,
@@ -134,25 +130,6 @@ const emptyForm = (): Resource => ({
   has_security_product: false,
 });
 const form = ref<Resource>(emptyForm());
-
-const columns = computed(() => {
-  const base = [
-    { title: '名称', dataIndex: 'ecs_name' },
-    ...(isPhysical.value
-      ? [
-          { title: '部署方式', key: 'deployment_type' },
-          { title: '上架位置', key: 'rack_location' },
-        ]
-      : []),
-    { title: '状态', key: 'ecs_status' },
-    { title: '客户', dataIndex: 'customer_name' },
-    { title: '规格', key: 'spec' },
-    { title: 'IP', key: 'ip' },
-    { title: '到期时间', key: 'expire_at', width: 105 },
-    { title: '操作', key: 'actions', width: 260 },
-  ];
-  return base;
-});
 
 const deploymentLabel: Record<string, string> = {
   cloud_managed: '云平台自有节点',
@@ -189,17 +166,17 @@ const permissionCode = computed(() => (suffix: string) =>
 );
 
 async function fetchData() {
-  loading.value = true;
   try {
-    const [resources, roomRows, platformRows, zoneRows, userRows, appRows] = await Promise.all([
-      api.value.list(),
-      getMachineRoomList(),
-      getCloudPlatformList(),
-      getCloudZoneList(),
-      // 客户参考数据走 simple-list（全量、无 200 条截断），替代 getUserPage(500)
-      getSimpleUserList(),
-      getBusinessApplicationList(),
-    ]);
+    const [resources, roomRows, platformRows, zoneRows, userRows, appRows] =
+      await Promise.all([
+        api.value.list(),
+        getMachineRoomList(),
+        getCloudPlatformList(),
+        getCloudZoneList(),
+        // 客户参考数据走 simple-list（全量、无 200 条截断），替代 getUserPage(500)
+        getSimpleUserList(),
+        getBusinessApplicationList(),
+      ]);
     data.value = resources as any;
     rooms.value = roomRows as any;
     platforms.value = platformRows as any;
@@ -208,13 +185,105 @@ async function fetchData() {
     applications.value = appRows as any;
   } catch {
     message.error('加载失败');
-  } finally {
-    loading.value = false;
   }
 }
-onMounted(fetchData);
-// keep-alive 标签页切回时刷新，机房/云平台增改后下拉不会过期
-onActivated(fetchData);
+
+/* ---------- 表格：台账为只读全量接口，query 内多条件过滤 + 切片分页 ---------- */
+async function queryResources(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, unknown>,
+) {
+  // 每次查询重拉台账与参考数据，与 fetchData 同源（表单下拉/上架位置随之刷新）。
+  await fetchData();
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const rows = keyword
+    ? data.value.filter((row) =>
+        [row.ecs_name, row.cloud_region, row.customer_name, row.ip_address]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(keyword)),
+      )
+    : data.value;
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: rows.slice(start, start + page.pageSize),
+    total: rows.length,
+  };
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: {
+          allowClear: true,
+          placeholder: '搜索名称、区域、客户或 IP',
+        },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { field: 'ecs_name', title: '名称', minWidth: 150, align: 'left' },
+      ...(isPhysical.value
+        ? [
+            {
+              field: 'deployment_type',
+              title: '部署方式',
+              width: 110,
+              slots: { default: 'deploymentType' },
+            },
+            {
+              field: 'rack_location',
+              title: '上架位置',
+              minWidth: 170,
+              slots: { default: 'rackLocation' },
+            },
+          ]
+        : []),
+      {
+        field: 'ecs_status',
+        title: '状态',
+        width: 90,
+        slots: { default: 'ecsStatus' },
+      },
+      { field: 'customer_name', title: '客户', width: 110 },
+      { field: 'spec', title: '规格', width: 110, slots: { default: 'spec' } },
+      {
+        field: 'ip_address',
+        title: 'IP',
+        minWidth: 110,
+        slots: { default: 'ip' },
+      },
+      {
+        field: 'expire_at',
+        title: '到期时间',
+        width: 105,
+        slots: { default: 'expireAt' },
+      },
+      {
+        field: 'action',
+        title: '操作',
+        width: 260,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: { ajax: { query: queryResources } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<Resource>,
+  gridEvents: {},
+});
+
+// keep-alive 标签页切回时刷新，机房/云平台增改后下拉不会过期（首次加载由表格代理自动查询）
+onActivated(() => gridApi.query());
 
 async function openCreate() {
   await fetchData();
@@ -309,7 +378,13 @@ async function handleSubmit() {
     message.success('创建成功');
   }
   modalVisible.value = false;
-  fetchData();
+  gridApi.query();
+}
+
+async function handleDelete(row: Resource) {
+  if (!row.id) return;
+  await api.value.remove(row.id);
+  gridApi.query();
 }
 </script>
 
@@ -321,116 +396,100 @@ async function handleSubmit() {
         :sub-title="pageMeta.subtitle"
         style="padding: 0; margin-bottom: 16px"
       />
-      <a-space :size="24" style="margin-bottom: 20px">
-        <a-button
-          v-access:code="[permissionCode('create')]"
-          type="primary"
-          @click="openCreate"
-        >
-          {{ pageMeta.createLabel }}
-        </a-button>
-        <a-input-search
-          v-model:value="searchText"
-          allow-clear
-          placeholder="搜索名称、区域、客户或 IP"
-          style="width: 260px"
-        />
-        <a-button @click="fetchData">刷新</a-button>
-      </a-space>
-      <a-table
-        :columns="columns"
-        :data-source="filteredRows"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :pagination="{ pageSize: 20 }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'deployment_type'">
-            {{ deploymentLabel[record.deployment_type] || '-' }}
-          </template>
-          <template v-if="column.key === 'rack_location'">
-            {{
-              rooms.find((room) => room.id === record.machine_room_id)
-                ?.room_name ||
-              (record.deployment_type === 'standalone' ? '本地自建' : '-')
-            }}<span v-if="record.cabinet_no"> / {{ record.cabinet_no }}</span>
-            <span v-if="record.rack_start_u">
-              / U{{ record.rack_start_u }}-U{{ record.rack_end_u }}</span
-            >
-          </template>
-          <template v-if="column.key === 'ecs_status'">
-            <a-tag
-              :color="
-                ['运行中', 'available', 'allocated'].includes(record.ecs_status)
-                  ? 'green'
-                  : record.ecs_status === 'maintenance'
-                    ? 'orange'
-                    : 'default'
-              "
-            >
-              {{ statusLabel[record.ecs_status] || record.ecs_status }}
-            </a-tag>
-          </template>
-          <template v-if="column.key === 'spec'">
-            {{ record.cpu_cores }}核 / {{ record.memory_gb }}GB
-          </template>
-          <template v-if="column.key === 'ip'">
-            {{
-              isPhysical
-                ? record.management_ip || record.business_ip || '-'
-                : record.ip_address || '-'
-            }}
-          </template>
-          <template v-if="column.key === 'expire_at'">
-            <a-tag v-if="record.expire_at" :color="new Date(record.expire_at.replace('T',' ')) < new Date() ? 'red' : 'blue'">{{ record.expire_at }}</a-tag>
-            <template v-else>-</template>
-          </template>
-          <template v-if="column.key === 'application_status'">
-            <a-tag
-              :color="
-                record.application_status === '已批准'
-                  ? 'green'
-                  : record.application_status === '待审核'
-                    ? 'orange'
-                    : 'default'
-              "
-            >
-              {{ record.application_status }}
-            </a-tag>
-          </template>
-          <template v-if="column.key === 'actions'">
-            <a-space :size="12">
-              <a-button
-                v-access:code="['infra:resource-ticket:create']"
-                size="small"
-                @click="openTicket(record)"
-              >
-                工单
-              </a-button>
-              <a-button
-                v-access:code="[permissionCode('update')]"
-                size="small"
-                @click="openEdit(record)"
-              >
-                编辑
-              </a-button>
-              <a-popconfirm
-                title="确认删除?"
-                @confirm="api.remove(record.id!).then(fetchData)"
-              >
-                <a-button
-                  v-access:code="[permissionCode('delete')]"
-                  size="small"
-                  danger
-                >
-                  删除
-                </a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
+      <Grid>
+        <template #toolbar-tools>
+          <TableAction
+            :actions="[
+              {
+                label: pageMeta.createLabel,
+                type: 'primary',
+                icon: ACTION_ICON.ADD,
+                auth: [permissionCode('create')],
+                onClick: openCreate,
+              },
+            ]"
+          />
         </template>
-      </a-table>
+        <template #deploymentType="{ row }">
+          {{ deploymentLabel[row.deployment_type || ''] || '-' }}
+        </template>
+        <template #rackLocation="{ row }">
+          {{
+            rooms.find((room) => room.id === row.machine_room_id)
+              ?.room_name ||
+            (row.deployment_type === 'standalone' ? '本地自建' : '-')
+          }}<span v-if="row.cabinet_no"> / {{ row.cabinet_no }}</span>
+          <span v-if="row.rack_start_u">
+            / U{{ row.rack_start_u }}-U{{ row.rack_end_u }}</span
+          >
+        </template>
+        <template #ecsStatus="{ row }">
+          <a-tag
+            :color="
+              ['运行中', 'available', 'allocated'].includes(row.ecs_status)
+                ? 'green'
+                : row.ecs_status === 'maintenance'
+                  ? 'orange'
+                  : 'default'
+            "
+          >
+            {{ statusLabel[row.ecs_status] || row.ecs_status }}
+          </a-tag>
+        </template>
+        <template #spec="{ row }">
+          {{ row.cpu_cores }}核 / {{ row.memory_gb }}GB
+        </template>
+        <template #ip="{ row }">
+          {{
+            isPhysical
+              ? row.management_ip || row.business_ip || '-'
+              : row.ip_address || '-'
+          }}
+        </template>
+        <template #expireAt="{ row }">
+          <a-tag
+            v-if="row.expire_at"
+            :color="
+              new Date(row.expire_at.replace('T', ' ')) < new Date()
+                ? 'red'
+                : 'blue'
+            "
+          >
+            {{ row.expire_at }}
+          </a-tag>
+          <template v-else>-</template>
+        </template>
+        <template #action="{ row }">
+          <TableAction
+            :actions="[
+              {
+                label: '工单',
+                type: 'link',
+                auth: ['infra:resource-ticket:create'],
+                onClick: openTicket.bind(null, row),
+              },
+              {
+                label: '编辑',
+                type: 'link',
+                icon: ACTION_ICON.EDIT,
+                auth: [permissionCode('update')],
+                onClick: openEdit.bind(null, row),
+              },
+              {
+                label: '删除',
+                type: 'link',
+                danger: true,
+                icon: ACTION_ICON.DELETE,
+                auth: [permissionCode('delete')],
+                popConfirm: {
+                  title: '确认删除?',
+                  confirm: handleDelete.bind(null, row),
+                },
+              },
+            ]"
+          />
+        </template>
+      </Grid>
       <a-modal
         v-model:open="modalVisible"
         :title="(editingId ? '编辑' : '新建') + pageMeta.entity"
