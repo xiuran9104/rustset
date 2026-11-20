@@ -4449,6 +4449,33 @@
         }
       }
     },
+    "/infra/flow-definition/get-by-name": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_int64"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/infra/flow-definition/create": {
       "post": {
         "requestBody": {
@@ -7267,6 +7294,17 @@
         },
         "required": [
           "ip"
+        ]
+      },
+      "Name": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ]
       },
       "Page_for_AnyValue": {

@@ -2027,6 +2027,41 @@ mod api_contract_tests {
             "get-by-name route must be part of the public contract"
         );
     }
+
+    /// 每个注册的 api_route 都必须在 authorization::ROUTE_PERMISSIONS 有条目
+    /// （None=显式豁免亦可），否则新路由会在运行时被 403 拒绝——
+    /// get-by-name 曾因漏配踩过这个坑。
+    #[tokio::test]
+    async fn every_route_has_authorization_entry() {
+        let pool = DbPoolOptions::new()
+            .connect_lazy("postgres://rustset:rustset@127.0.0.1:5432/rustset")
+            .unwrap();
+        let mut document = aide::openapi::OpenApi::default();
+        let _router = routes(InfraState::new(
+            pool,
+            crate::object_storage::ObjectStorage::from_env().unwrap(),
+        ))
+        .finish_api(&mut document);
+        let value = serde_json::to_value(&document).unwrap();
+        let registered = crate::authorization::route_permissions_for_test();
+        let mut missing = Vec::new();
+        for (path, item) in value["paths"].as_object().unwrap() {
+            for method in ["get", "post", "put", "delete"] {
+                if item[method].is_object() {
+                    let has = registered
+                        .iter()
+                        .any(|(m, p, _)| m.eq_ignore_ascii_case(method) && p == path);
+                    if !has {
+                        missing.push(format!("{method} {path}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "routes missing authorization entries: {missing:?}"
+        );
+    }
 }
 
 // ---- 自动化配置 ----

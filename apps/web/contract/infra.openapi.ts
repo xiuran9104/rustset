@@ -7207,6 +7207,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/infra/flow-definition/get-by-name": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query: {
+                    name: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_int64"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/infra/flow-definition/create": {
         parameters: {
             query?: never;
@@ -8886,6 +8922,9 @@ export interface components {
         };
         IpQuery: {
             ip: string;
+        };
+        Name: {
+            name: string;
         };
         Page_for_AnyValue: {
             list: unknown[];

@@ -21,6 +21,8 @@ use rustset_framework_web::AppError;
 /// (HTTP method, registered route pattern, required permission).
 /// None = any authenticated user may call (route is not permission-gated yet).
 static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
+    // 注意：新增 api_route 后必须在本表登记对应条目（None 也行），
+    // api_contract_tests::every_route_has_authorization_entry 会强制校验。
     (
         "DELETE",
         "/infra/application-endpoint/delete",
@@ -464,6 +466,7 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/infra/file/presigned-url", Some("infra:file:query")),
     ("GET", "/infra/flow-definition/delete", Some("infra:flow-definition:delete")),
     ("GET", "/infra/flow-definition/get", Some("infra:flow-definition:query")),
+    ("GET", "/infra/flow-definition/get-by-name", Some("infra:flow-definition:query")),
     ("GET", "/infra/flow-definition/page", Some("infra:flow-definition:query")),
     ("GET", "/infra/flow-instance/get", Some("infra:flow-instance:query")),
     ("GET", "/infra/flow-instance/page", Some("infra:flow-instance:query")),
@@ -1001,7 +1004,7 @@ mod tests {
 
     #[test]
     fn registry_covers_every_entry_with_sorted_keys() {
-        assert_eq!(ROUTE_PERMISSIONS.len(), 239);
+        assert_eq!(ROUTE_PERMISSIONS.len(), 240);
         for window in ROUTE_PERMISSIONS.windows(2) {
             assert!(
                 (window[0].0, window[0].1) < (window[1].0, window[1].1),
@@ -1061,4 +1064,10 @@ mod tests {
         assert_eq!(required_permission("GET", "/infra/not-a-thing"), None);
         assert_eq!(required_permission("POST", "/infra/config/page"), None);
     }
+}
+
+/// 供契约测试校验「每个注册路由都有授权条目」（防新增路由漏配 403）。
+#[cfg(test)]
+pub(crate) fn route_permissions_for_test() -> &'static [(&'static str, &'static str, Option<&'static str>)] {
+    ROUTE_PERMISSIONS
 }
