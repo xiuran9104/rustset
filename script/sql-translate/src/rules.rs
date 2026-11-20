@@ -1,9 +1,11 @@
 //! 方言翻译规则（docs/xinchuang-adaptation-plan.md §4.1.2）。
 //!
 //! 规则分两类：
-//! * 确定性改写——类型映射、cast 剥离、`ilike` 重写等，机械应用；
-//! * 评审项——`ON CONFLICT`（达梦 MERGE 重写）、部分索引、数组列等
-//!   语义敏感构造，只标记不改写，逐条人工评审后登记。
+//! * 确定性改写——类型映射、cast 剥离、`ilike` 重写、达梦
+//!   `ON CONFLICT … DO NOTHING` → MERGE INTO、达梦 ADD COLUMN IF NOT
+//!   EXISTS → 异常块幂等化等，机械应用；
+//! * 评审项——无冲突键的 `ON CONFLICT`、部分索引、数组列等语义敏感
+//!   构造，只标记不改写，逐条人工评审后登记。
 //!
 //! 金仓 / openGauss 走 PG 兼容模式，文件原样复制（`sql/<flavor>/README.md`）；
 //! 达梦应用下述规则。`0001_initial.sql` 是 pg_dump 基线（34.6 万行），按方案
@@ -42,7 +44,8 @@ pub struct Finding {
 /// 需人工评审的构造类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
-    /// `ON CONFLICT` → 达梦需手工改写 MERGE INTO。
+    /// `ON CONFLICT` → 达梦 MERGE 改写（带键 DO NOTHING 语句级自动重写，
+    /// 其余形态保留人工评审）。
     OnConflict,
     /// `EXCLUDE` 约束 → 唯一索引或应用层保证（0035）。
     Exclude,
@@ -394,6 +397,43 @@ fn translate_opengauss(source: &str) -> Translation {
         });
     }
 
+    // (7) jsonb 数组 containment 谓词（幂等守卫）：2026-11-20 于
+    // openGauss 7.0.0-RC2 PG 兼容库实测，独立 SELECT 中 `-> 'k' @> '[…]'
+    // 语义正确，但同样的表达式出现在 UPDATE … WHERE 中时 containment
+    // 恒为真（NOT 视图恒假 → 幂等守卫失效，UPDATE 0）。改写为 text
+    // 子串判定：`{col}::text NOT LIKE '%"key":"value"%'`。受控 definition
+    // JSON 中键值对序列化必然连续出现，判定等价；og 的 jsonb::text 带
+    // 空格时匹配不到子串 → 守卫放宽为总是执行——UPDATE 本身是整串
+    // 覆盖写入，结果仍幂等。
+    let jsonb_contains = regex::Regex::new(
+        r#"(?x)
+        NOT\s*\(\s*
+        (?P<col>[\w.]+)\s*->\s*'(?P<field>\w+)'
+        \s*@>\s*'\[\{\s*"(?P<key>[^"]+)"\s*:\s*"(?P<value>[^"]+)"\s*\}\]'::jsonb
+        \s*\)"#,
+    )
+    .unwrap();
+    let contains_count = jsonb_contains.find_iter(&sql).count();
+    if contains_count > 0 {
+        sql = jsonb_contains
+            .replace_all(&sql, |caps: &regex::Captures| {
+                format!(
+                    r#"{col}::text NOT LIKE '%"{key}":"{value}"%'"#,
+                    col = &caps["col"],
+                    key = &caps["key"],
+                    value = &caps["value"],
+                )
+            })
+            .into_owned();
+        findings.push(Finding {
+            line: 0,
+            category: Category::Array,
+            detail: format!(
+                "{contains_count} jsonb array-containment guards rewritten to text NOT LIKE (og UPDATE containment unreliable)"
+            ),
+        });
+    }
+
     // (6) openGauss 不支持的 GUC SET（pg_dump 前导；会话级安全参数，
     // 对应用侧迁移无意义）。statement_timeout/standard_conforming_strings/
     // row_security 为 og 认识的参数，保留。
@@ -453,22 +493,40 @@ fn rewrite_add_column_if_not_exists(sql: &str) -> (String, usize) {
     (result, count)
 }
 
-/// 按顶层逗号拆分（括号深度归零才切分）。
+/// 按顶层逗号拆分（括号深度归零、且不在单引号字符串内才切分；
+/// `''` 为转义引号）。字符串感知是 INSERT VALUES 行拆分的前提——
+/// 行内字面量可能含逗号。
 fn split_top_level_commas(input: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut depth = 0usize;
-    for character in input.chars() {
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    while let Some(character) = chars.next() {
         match character {
-            '(' => {
+            '\'' if in_string => {
+                // '' 转义引号：字符串保持开启。
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    current.push_str("''");
+                } else {
+                    in_string = false;
+                    current.push(character);
+                }
+            }
+            '\'' => {
+                in_string = true;
+                current.push(character);
+            }
+            '(' if !in_string => {
                 depth += 1;
                 current.push(character);
             }
-            ')' => {
+            ')' if !in_string => {
                 depth = depth.saturating_sub(1);
                 current.push(character);
             }
-            ',' if depth == 0 => {
+            ',' if depth == 0 && !in_string => {
                 parts.push(current.clone());
                 current.clear();
             }
@@ -624,9 +682,14 @@ fn translate_dameng(source: &str) -> Translation {
 
         let mut line = line.to_owned();
 
-        if line.contains("IF NOT EXISTS") {
-            // 达梦不支持 IF NOT EXISTS；幂等化改写需结合达梦异常块语法
-            // 逐条验证，此处剥离并登记。
+        if line_has_literal_add_column_if_not_exists(&line) {
+            // 真实 DDL 子句的 ADD COLUMN IF NOT EXISTS：交由语句级改写
+            // （rewrite_add_column_if_not_exists_dm，达梦异常块幂等化），
+            // 行级不剥离不登记。
+        } else if line.contains("IF NOT EXISTS") {
+            // 达梦不支持 IF NOT EXISTS：CREATE TABLE/INDEX/SEQUENCE 与
+            // plpgsql 动态 SQL 字符串内的形态行级剥离并登记（幂等性逐条
+            // 人工确认；动态 SQL 属 plpgsql 主体，M3 专项处理）。
             line = line.replace("IF NOT EXISTS ", "");
             findings.push(Finding {
                 line: line_number,
@@ -727,6 +790,31 @@ fn translate_dameng(source: &str) -> Translation {
             detail: format!("{count} VALUES-rowset CTEs rewritten to UNION ALL SELECT"),
         });
     }
+    // 语句级改写：INSERT … ON CONFLICT [(key)] DO NOTHING → MERGE INTO。
+    // 达梦无 ON CONFLICT；带显式冲突键的 VALUES 形态机械重写，其余形态
+    // 保留并登记评审（无键形态登记「需人工指定 ON 键」）。
+    let (rewritten, merge_count) = rewrite_on_conflict_do_nothing_dm(&sql, &mut findings);
+    if merge_count > 0 {
+        sql = rewritten;
+        findings.push(Finding {
+            line: 0,
+            category: Category::OnConflict,
+            detail: format!("{merge_count} ON CONFLICT DO NOTHING statements rewritten to MERGE INTO"),
+        });
+    }
+    // 语句级改写：ALTER TABLE … ADD COLUMN IF NOT EXISTS → 达梦异常块
+    // 幂等化（EXCEPTION_INIT 绑定 -2115 后捕获忽略）。
+    let (rewritten, add_column_count) = rewrite_add_column_if_not_exists_dm(&sql);
+    if add_column_count > 0 {
+        sql = rewritten;
+        findings.push(Finding {
+            line: 0,
+            category: Category::IfNotExists,
+            detail: format!(
+                "{add_column_count} ADD COLUMN IF NOT EXISTS clauses wrapped in DM8 duplicate_column-guard exception blocks"
+            ),
+        });
+    }
     Translation { sql, findings }
 }
 
@@ -822,6 +910,329 @@ fn find_values_cte_start(sql: &str) -> Option<usize> {
         }
         search_from = open + 1;
     }
+}
+
+/// 达梦：`INSERT INTO t (cols) VALUES (…)… ON CONFLICT [(key)] DO NOTHING;`
+/// 的语句级重写。达梦无 `ON CONFLICT`，幂等写入等价为 MERGE INTO：
+///
+/// ```sql
+/// MERGE INTO t USING (SELECT v1 AS c1, v2 AS c2 FROM DUAL) s
+///     ON (t.k1 = s.k1 AND t.k2 = s.k2)
+///     WHEN NOT MATCHED THEN INSERT (c1, c2) VALUES (s.c1, s.c2);
+/// ```
+///
+/// * 带显式冲突键 `(key)` 且源为 VALUES 行集：机械重写；多行 VALUES
+///   展开为 `UNION ALL SELECT … FROM DUAL`（首行带列别名）。
+/// * 无冲突键：唯一键无法从语句判定（迁移链实例 0028 的冲突键是表上的
+///   部分唯一索引，INSERT 语句本身不可见）——保留原语句并登记评审
+///   「需人工指定 ON 键」。
+/// * INSERT…SELECT 源、缺列清单、键列不在 INSERT 列清单、行列数不符等
+///   形态一律不改写，登记评审兜底（不盲改）。
+///
+/// 语法待达梦真机验证（M3 专项）。
+fn rewrite_on_conflict_do_nothing_dm(sql: &str, findings: &mut Vec<Finding>) -> (String, usize) {
+    let upper = sql.to_uppercase();
+    let mut positions = Vec::new();
+    let mut search = 0usize;
+    while let Some(offset) = upper[search..].find("ON CONFLICT") {
+        let at = search + offset;
+        positions.push(at);
+        search = at + "ON CONFLICT".len();
+    }
+
+    let mut result = sql.to_owned();
+    let mut rewritten = 0usize;
+    // 倒序改写：替换后续字节不影响前面的偏移。
+    for &at in positions.iter().rev() {
+        let line_number = result[..at].matches('\n').count() + 1;
+        match dm_merge_replacement(&result, at) {
+            Ok((start, end, merge)) => {
+                result.replace_range(start..end, &merge);
+                rewritten += 1;
+            }
+            Err(DmMergeSkip::Silent) => {}
+            Err(DmMergeSkip::NeedsKey) => findings.push(Finding {
+                line: line_number,
+                category: Category::OnConflict,
+                detail: "targetless ON CONFLICT DO NOTHING kept for manual rewrite: \
+                         unique key not derivable from the statement (需人工指定 ON 键)"
+                    .into(),
+            }),
+            Err(DmMergeSkip::Unsupported(reason)) => findings.push(Finding {
+                line: line_number,
+                category: Category::OnConflict,
+                detail: format!("ON CONFLICT DO NOTHING kept for manual MERGE rewrite: {reason}"),
+            }),
+        }
+    }
+    (result, rewritten)
+}
+
+/// 单处 `ON CONFLICT` 的处置结果。
+#[derive(Debug)]
+enum DmMergeSkip {
+    /// 不是 DO NOTHING 形态（如 DO UPDATE）或解析未闭环——静默跳过
+    /// （scan_line 已对 ON CONFLICT 行登记评审）。
+    Silent,
+    /// 无冲突目标：唯一键无法判定，登记「需人工指定 ON 键」。
+    NeedsKey,
+    /// 形态在机械重写支持范围之外，登记评审兜底。
+    Unsupported(String),
+}
+
+/// 尝试重写 `at` 处的 `ON CONFLICT`；成功返回
+/// `(替换起点, 替换终点, MERGE 语句)`，替换范围覆盖整条
+/// `INSERT INTO … DO NOTHING;`。
+fn dm_merge_replacement(sql: &str, at: usize) -> Result<(usize, usize, String), DmMergeSkip> {
+    let upper = sql.to_uppercase();
+    let mut cursor = skip_ws(sql, at + "ON CONFLICT".len());
+
+    // 可选冲突目标 (key, …)。
+    let mut key_columns: Option<Vec<String>> = None;
+    if sql.as_bytes().get(cursor) == Some(&b'(') {
+        let Some(close) = matching_paren(sql, cursor) else {
+            return Err(DmMergeSkip::Silent);
+        };
+        key_columns = Some(
+            split_top_level_commas(&sql[cursor + 1..close])
+                .iter()
+                .map(|column| column.trim().to_owned())
+                .collect(),
+        );
+        cursor = skip_ws(sql, close + 1);
+    }
+
+    // 只处理 DO NOTHING；DO UPDATE 等形态维持人工 MERGE 重写。
+    if !upper[cursor..].starts_with("DO NOTHING") {
+        return Err(DmMergeSkip::Silent);
+    }
+    cursor = skip_ws(sql, cursor + "DO NOTHING".len());
+    if sql.as_bytes().get(cursor) != Some(&b';') {
+        return Err(DmMergeSkip::Silent);
+    }
+    let end = cursor + 1;
+
+    // 回溯 INSERT INTO 语句起点。
+    let Some(insert) = upper[..at].rfind("INSERT INTO") else {
+        return Err(DmMergeSkip::Unsupported("INSERT INTO not found".into()));
+    };
+    let mut cursor = skip_ws(sql, insert + "INSERT INTO".len());
+    let table_end = sql[cursor..]
+        .find(|character: char| !(character.is_alphanumeric() || character == '_' || character == '.'))
+        .map_or(sql.len(), |offset| cursor + offset);
+    let table = &sql[cursor..table_end];
+    if table.is_empty() {
+        return Err(DmMergeSkip::Unsupported("missing table name".into()));
+    }
+    cursor = skip_ws(sql, table_end);
+
+    // 列清单（缺列清单的 INSERT 无法安全重写）。
+    if sql.as_bytes().get(cursor) != Some(&b'(') {
+        return Err(DmMergeSkip::Unsupported("INSERT without column list".into()));
+    }
+    let Some(cols_close) = matching_paren(sql, cursor) else {
+        return Err(DmMergeSkip::Unsupported("unbalanced column list".into()));
+    };
+    let columns: Vec<String> = split_top_level_commas(&sql[cursor + 1..cols_close])
+        .iter()
+        .map(|column| column.trim().to_owned())
+        .collect();
+    cursor = skip_ws(sql, cols_close + 1);
+
+    // 只重写 VALUES 源；INSERT…SELECT 形态登记评审。
+    if !upper[cursor..].starts_with("VALUES") {
+        return Err(DmMergeSkip::Unsupported("source is not a VALUES rowset".into()));
+    }
+    cursor = skip_ws(sql, cursor + "VALUES".len());
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    loop {
+        if sql.as_bytes().get(cursor) != Some(&b'(') {
+            return Err(DmMergeSkip::Unsupported("malformed VALUES rowset".into()));
+        }
+        let Some(row_close) = matching_paren(sql, cursor) else {
+            return Err(DmMergeSkip::Unsupported("unbalanced VALUES row".into()));
+        };
+        rows.push(
+            split_top_level_commas(&sql[cursor + 1..row_close])
+                .iter()
+                .map(|value| value.trim().to_owned())
+                .collect(),
+        );
+        cursor = skip_ws(sql, row_close + 1);
+        if sql.as_bytes().get(cursor) == Some(&b',') {
+            cursor = skip_ws(sql, cursor + 1);
+            continue;
+        }
+        break;
+    }
+    if cursor != at {
+        return Err(DmMergeSkip::Unsupported(
+            "unexpected tokens between VALUES rows and ON CONFLICT".into(),
+        ));
+    }
+    if rows.iter().any(|row| row.len() != columns.len()) {
+        return Err(DmMergeSkip::Unsupported(
+            "VALUES row width does not match the column list".into(),
+        ));
+    }
+
+    // 冲突键列必须出现在 INSERT 列清单（MERGE ON 需从源行取值比对）。
+    let keys = match key_columns {
+        None => return Err(DmMergeSkip::NeedsKey),
+        Some(keys) => {
+            if keys.is_empty()
+                || !keys
+                    .iter()
+                    .all(|key| columns.iter().any(|column| column.eq_ignore_ascii_case(key)))
+            {
+                return Err(DmMergeSkip::Unsupported(
+                    "conflict key column missing from the INSERT column list".into(),
+                ));
+            }
+            keys
+        }
+    };
+
+    // USING 行集：首行带 AS 列别名，后续行按位对齐（UNION ALL 语义）。
+    let mut selects = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let projected = row
+            .iter()
+            .enumerate()
+            .map(|(value_index, value)| {
+                if index == 0 {
+                    format!("{value} AS {}", columns[value_index])
+                } else {
+                    value.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        selects.push(format!("SELECT {projected} FROM DUAL"));
+    }
+    let using = selects.join(" UNION ALL ");
+    let on = keys
+        .iter()
+        .map(|key| format!("{table}.{key} = s.{key}"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let insert_values = columns
+        .iter()
+        .map(|column| format!("s.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let merge = format!(
+        "MERGE INTO {table} USING ({using}) s ON ({on}) WHEN NOT MATCHED THEN INSERT ({}) VALUES ({insert_values});",
+        columns.join(", "),
+    );
+    Ok((insert, end, merge))
+}
+
+/// 跳过空白字符（空格/换行/回车/制表）。
+fn skip_ws(sql: &str, mut cursor: usize) -> usize {
+    while sql
+        .as_bytes()
+        .get(cursor)
+        .is_some_and(|byte| matches!(byte, b' ' | b'\n' | b'\r' | b'\t'))
+    {
+        cursor += 1;
+    }
+    cursor
+}
+
+/// 行内「ADD COLUMN IF NOT EXISTS」是否为真实 DDL 子句（匹配点不在
+/// 单引号字符串内、且紧跟 ADD COLUMN）。plpgsql 动态 SQL 字符串里的
+/// 片段（如 `EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS …')`）
+/// 不算——那些行维持行级剥离 + 登记，达梦 plpgsql 主体属 M3 专项。
+fn line_has_literal_add_column_if_not_exists(line: &str) -> bool {
+    let upper = line.to_uppercase();
+    let Some(add) = upper.find("ADD COLUMN") else {
+        return false;
+    };
+    let Some(ine) = upper[add + "ADD COLUMN".len()..]
+        .find("IF NOT EXISTS")
+        .map(|offset| add + "ADD COLUMN".len() + offset)
+    else {
+        return false;
+    };
+    // ADD COLUMN 与 IF NOT EXISTS 之间必须是空白（排除行内其他 IF NOT
+    // EXISTS 构造，如 `ADD COLUMN x, CREATE INDEX IF NOT EXISTS …`）。
+    if !upper[add + "ADD COLUMN".len()..ine].trim().is_empty() {
+        return false;
+    }
+    // 引号状态扫描到匹配点：落在字符串内即视为动态 SQL 片段。
+    let bytes = line.as_bytes();
+    let mut in_string = false;
+    let mut index = 0;
+    while index < ine {
+        if bytes[index] == b'\'' {
+            if in_string && index + 1 < bytes.len() && bytes[index + 1] == b'\'' {
+                index += 2; // '' 转义引号
+                continue;
+            }
+            in_string = !in_string;
+        }
+        index += 1;
+    }
+    !in_string
+}
+
+/// 达梦：`ALTER TABLE t ADD COLUMN IF NOT EXISTS …, …;` → 每列一个达梦
+/// 异常块（参照 openGauss 的 duplicate_column DO 块思路）：
+///
+/// ```sql
+/// DECLARE duplicate_column EXCEPTION;
+/// PRAGMA EXCEPTION_INIT(duplicate_column, -2115);
+/// BEGIN EXECUTE IMMEDIATE 'ALTER TABLE t ADD COLUMN …';
+/// EXCEPTION WHEN duplicate_column THEN NULL; END;
+/// ```
+///
+/// -2115 为达梦「列已存在」错误码（待真机核实错误码）；块/PRAGMA 语法
+/// 待达梦真机验证（M3 专项）。DDL 须经 EXECUTE IMMEDIATE 动态执行
+/// （PL/SQL 块内不允许静态 DDL，与 Oracle 同规），定义中的单引号按
+/// 动态 SQL 规则翻倍转义。混合子句（SET DEFAULT 等）保持为普通
+/// ALTER TABLE；子句按顶层逗号拆分（尊重括号与字符串）。
+fn rewrite_add_column_if_not_exists_dm(sql: &str) -> (String, usize) {
+    let statement =
+        regex::Regex::new(r"(?is)ALTER\s+TABLE\s+(?P<table>[\w.]+)\s+(?P<clauses>[^;]*?);")
+            .unwrap();
+    let has_add_column = regex::Regex::new(r"(?i)ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS").unwrap();
+    let clause_prefix = regex::Regex::new(r"(?i)^ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+").unwrap();
+    let mut count = 0usize;
+    let result = statement
+        .replace_all(sql, |caps: &regex::Captures| {
+            // 仅改写含 ADD COLUMN IF NOT EXISTS 的 ALTER TABLE（post-filter；
+            // regex crate 无 lookaround）。其余语句原样保留。
+            if !has_add_column.is_match(&caps["clauses"]) {
+                return caps[0].to_owned();
+            }
+            let table = &caps["table"];
+            let mut rewritten_columns = 0;
+            let mut parts: Vec<String> = Vec::new();
+            for clause in split_top_level_commas(&caps["clauses"]) {
+                let clause = clause.trim();
+                let definition = clause_prefix
+                    .find(clause)
+                    .map(|matched| clause[matched.end()..].trim().to_owned());
+                match definition {
+                    Some(definition) => {
+                        rewritten_columns += 1;
+                        // 动态 SQL 内单引号翻倍转义（执行时还原为 '）。
+                        let escaped = definition.replace('\'', "''");
+                        parts.push(format!(
+                            "DECLARE duplicate_column EXCEPTION; PRAGMA EXCEPTION_INIT(duplicate_column, -2115); \
+                             BEGIN EXECUTE IMMEDIATE 'ALTER TABLE {table} ADD COLUMN {escaped}'; \
+                             EXCEPTION WHEN duplicate_column THEN NULL; END;"
+                        ));
+                    }
+                    None => parts.push(format!("ALTER TABLE {table} {clause};")),
+                }
+            }
+            count += rewritten_columns;
+            parts.join("\n")
+        })
+        .into_owned();
+    (result, count)
 }
 
 /// DDL 类型映射表（§4.1.6.2）。顺序无关：均为互不前缀重叠的完整词。
@@ -1133,10 +1544,19 @@ mod tests {
 
     #[test]
     fn dameng_flags_merge_and_lock_items() {
-        let source =
-            "INSERT INTO t SELECT * FROM u ON CONFLICT (id) DO UPDATE SET a=1;\nSELECT 1 FOR UPDATE;\n";
+        // 新行为：带显式冲突键的 DO NOTHING 语句级重写为 MERGE INTO
+        // （达梦无 ON CONFLICT）；FOR UPDATE 维持合同测试登记。
+        let source = "INSERT INTO t (id, a) VALUES (1, 'x') ON CONFLICT (id) DO NOTHING;\nSELECT 1 FOR UPDATE;\n";
         let translation = translate(Target::Dameng, source);
-        assert_eq!(translation.sql, source); // 不盲改，留给人工 MERGE 重写
+        assert!(
+            translation.sql.contains(
+                "MERGE INTO t USING (SELECT 1 AS id, 'x' AS a FROM DUAL) s ON (t.id = s.id) \
+                 WHEN NOT MATCHED THEN INSERT (id, a) VALUES (s.id, s.a);"
+            ),
+            "rewritten sql: {}",
+            translation.sql
+        );
+        assert!(!translation.sql.contains("ON CONFLICT"));
         assert!(translation
             .findings
             .iter()
@@ -1145,6 +1565,124 @@ mod tests {
             .findings
             .iter()
             .any(|finding| finding.category == Category::ForUpdate));
+    }
+
+    /// 达梦：DO UPDATE 形态不在机械重写范围（MERGE 语义需人工判定），
+    /// 原样保留并登记评审。
+    #[test]
+    fn dameng_leaves_on_conflict_update_for_manual_rewrite() {
+        let source = "INSERT INTO t SELECT * FROM u ON CONFLICT (id) DO UPDATE SET a=1;\n";
+        let translation = translate(Target::Dameng, source);
+        assert_eq!(translation.sql, source);
+        assert!(translation
+            .findings
+            .iter()
+            .any(|finding| finding.category == Category::OnConflict));
+    }
+
+    /// 达梦：多行 VALUES + 显式冲突键——首行带列别名，后续行 UNION ALL
+    /// SELECT … FROM DUAL 按位对齐。
+    #[test]
+    fn dameng_rewrites_on_conflict_do_nothing_multirow() {
+        let source = "INSERT INTO t (k, v) VALUES ('a', 1), ('b', 2) ON CONFLICT (k) DO NOTHING;\n";
+        let translation = translate(Target::Dameng, source);
+        assert!(
+            translation.sql.contains(
+                "MERGE INTO t USING (SELECT 'a' AS k, 1 AS v FROM DUAL UNION ALL SELECT 'b', 2 FROM DUAL) \
+                 s ON (t.k = s.k) WHEN NOT MATCHED THEN INSERT (k, v) VALUES (s.k, s.v);"
+            ),
+            "rewritten sql: {}",
+            translation.sql
+        );
+        assert!(!translation.sql.contains("ON CONFLICT"));
+    }
+
+    /// 达梦：无冲突键的 DO NOTHING（0028 真实形态，冲突键是表上的部分
+    /// 唯一索引、语句不可见）——不盲改，登记「需人工指定 ON 键」。
+    #[test]
+    fn dameng_on_conflict_do_nothing_without_key_stays_for_review() {
+        let source = "INSERT INTO t (a, b)\nVALUES ('x', 1), ('y', 2)\nON CONFLICT DO NOTHING;\n";
+        let translation = translate(Target::Dameng, source);
+        assert_eq!(translation.sql, source);
+        assert!(
+            translation.findings.iter().any(|finding| {
+                finding.category == Category::OnConflict
+                    && finding.detail.contains("需人工指定 ON 键")
+            }),
+            "findings: {:?}",
+            translation.findings
+        );
+    }
+
+    /// 达梦：带键但键列不在 INSERT 列清单——无法从源行取值比对，
+    /// 登记评审兜底。
+    #[test]
+    fn dameng_on_conflict_key_outside_column_list_stays_for_review() {
+        let source = "INSERT INTO t (a) VALUES (1) ON CONFLICT (id) DO NOTHING;\n";
+        let translation = translate(Target::Dameng, source);
+        assert_eq!(translation.sql, source);
+        assert!(translation.findings.iter().any(|finding| {
+            finding.category == Category::OnConflict
+                && finding.detail.contains("conflict key column missing")
+        }));
+    }
+
+    /// 达梦：ADD COLUMN IF NOT EXISTS 逐列包成异常块（-2115 列已存在）；
+    /// 同语句混合子句保持普通 ALTER TABLE；无关 ALTER TABLE 不动。
+    #[test]
+    fn dameng_add_column_if_not_exists_wrapped_in_exception_blocks() {
+        let source = "ALTER TABLE risk\n    ADD COLUMN IF NOT EXISTS source_type VARCHAR(64),\n    ADD COLUMN IF NOT EXISTS rule_id bigint;\nALTER TABLE other DROP COLUMN old;\n";
+        let translation = translate(Target::Dameng, source);
+        assert!(
+            translation.sql.contains(
+                "DECLARE duplicate_column EXCEPTION; PRAGMA EXCEPTION_INIT(duplicate_column, -2115); \
+                 BEGIN EXECUTE IMMEDIATE 'ALTER TABLE risk ADD COLUMN source_type VARCHAR(64)'; \
+                 EXCEPTION WHEN duplicate_column THEN NULL; END;"
+            ),
+            "rewritten sql: {}",
+            translation.sql
+        );
+        assert!(translation
+            .sql
+            .contains("BEGIN EXECUTE IMMEDIATE 'ALTER TABLE risk ADD COLUMN rule_id bigint';"));
+        assert!(!translation.sql.contains("IF NOT EXISTS"));
+        assert!(translation.sql.contains("ALTER TABLE other DROP COLUMN old;"));
+        assert!(translation.findings.iter().any(|finding| {
+            finding.category == Category::IfNotExists
+                && finding.detail.contains("duplicate_column-guard exception blocks")
+        }));
+    }
+
+    /// 达梦：ADD COLUMN IF NOT EXISTS 定义中的字符串默认值按动态 SQL
+    /// 规则翻倍转义。
+    #[test]
+    fn dameng_add_column_escapes_quotes_for_dynamic_sql() {
+        let source = "ALTER TABLE log\n    ADD COLUMN IF NOT EXISTS integrity_alg VARCHAR(16) DEFAULT 'SM3';\n";
+        let translation = translate(Target::Dameng, source);
+        assert!(
+            translation
+                .sql
+                .contains("ADD COLUMN integrity_alg VARCHAR(16) DEFAULT ''SM3''';"),
+            "rewritten sql: {}",
+            translation.sql
+        );
+        assert!(!translation.sql.contains("IF NOT EXISTS"));
+    }
+
+    /// 达梦：plpgsql 动态 SQL 字符串里的 ADD COLUMN IF NOT EXISTS（0035/0037
+    /// 形态）维持行级剥离 + 登记，不做异常块改写（plpgsql 主体 M3 专项）。
+    #[test]
+    fn dameng_dynamic_add_column_string_keeps_line_strip() {
+        let source =
+            "EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS tenant_id bigint', tbl);\n";
+        let translation = translate(Target::Dameng, source);
+        assert!(!translation.sql.contains("IF NOT EXISTS"));
+        assert!(translation.sql.contains("ADD COLUMN tenant_id bigint"));
+        assert!(translation.findings.iter().any(|finding| {
+            finding.category == Category::IfNotExists && finding.line == 1
+        }));
+        // 语句级异常块改写不命中动态字符串（%I 非标识符）。
+        assert!(!translation.sql.contains("PRAGMA EXCEPTION_INIT"));
     }
 
     #[test]
@@ -1196,5 +1734,27 @@ mod tests {
     fn trailing_newline_preserved() {
         let translation = translate(Target::Dameng, "SELECT 1;\n");
         assert!(translation.sql.ends_with('\n'));
+    }
+
+    /// og：UPDATE … WHERE 中的 jsonb 数组 containment 恒为真（2026-11-20
+    /// 真机实测），幂等守卫失效——改写为 text 子串判定。
+    #[test]
+    fn opengauss_jsonb_containment_guard_rewritten() {
+        let source = "UPDATE public.infra_flow_definition\n   SET definition = '{}'\n WHERE name = 'x' AND deleted = 0\n   AND NOT (definition -> 'steps' @> '[{\"key\":\"register_terminal\"}]'::jsonb);\n";
+        let translation = translate(Target::OpenGauss, source);
+        assert!(
+            translation.sql.contains(
+                "definition::text NOT LIKE '%\"key\":\"register_terminal\"%'"
+            ),
+            "rewritten sql: {}",
+            translation.sql
+        );
+        assert!(!translation.sql.contains("@>"));
+        assert!(translation
+            .findings
+            .iter()
+            .any(|f| f.detail.contains("jsonb array-containment guards")));
+        // PG 源与金仓目标不动该形态（金仓 jsonb 实测原生支持）。
+        assert!(translate(Target::Kingbase, source).sql.contains("@>"));
     }
 }

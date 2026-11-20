@@ -120,6 +120,28 @@ impl DbError {
             _ => Self::Other(format!("[{code}] {message}")),
         }
     }
+
+    /// 由达梦 ODBC 诊断构造分类（M3 适配器预留入口）。
+    ///
+    /// 达梦的 SQLSTATE 大体遵循 SQL 标准，但完整性约束统一报 23000
+    /// （不像 PG 细分 23505/23503/23514）；唯一/FK/Check 的细分需借助
+    /// 诊断记录的 native error code——具体码表待达梦真机核实（M3 专项，
+    /// 见 script/dm-odbc-spike），当前 23000 归入 DataError 保守分类，
+    /// 真机联调后按 native 码精化。其余标准码直接映射：
+    /// 死锁/序列化 40001、锁超时 HYT00/HY008、连接类 08xxx。
+    pub fn from_dm_sqlstate(
+        sqlstate: &str,
+        native_code: Option<i32>,
+        message: String,
+    ) -> Self {
+        let _ = native_code; // M3 精化点：按诊断记录的 native 码细分约束类型
+        match sqlstate {
+            "40001" => Self::DeadlockDetected,
+            "HYT00" | "HY008" => Self::LockWaitTimeout,
+            code if code.starts_with("08") => Self::ConnectionInterrupted,
+            _ => Self::from_code(sqlstate, None, message),
+        }
+    }
 }
 
 impl fmt::Display for DbError {
@@ -211,4 +233,31 @@ mod tests {
         assert!(!error.is_unique_violation_on("other_key"));
         assert_eq!(error.constraint(), Some("cmdb_instance_unique_value_key"));
     }
+
+    #[test]
+    fn classifies_dm_sqlstates() {
+        assert!(matches!(
+            DbError::from_dm_sqlstate("40001", None, "deadlock".into()),
+            DbError::DeadlockDetected
+        ));
+        assert!(matches!(
+            DbError::from_dm_sqlstate("HYT00", Some(-4011), "lock timeout".into()),
+            DbError::LockWaitTimeout
+        ));
+        assert!(matches!(
+            DbError::from_dm_sqlstate("08S01", None, "comm link failure".into()),
+            DbError::ConnectionInterrupted
+        ));
+        // 23000 统一完整性约束（真机专项按 native 码精化为唯一/FK/Check）
+        assert!(matches!(
+            DbError::from_dm_sqlstate("23000", Some(-2149), "unique conflict".into()),
+            DbError::DataError { .. }
+        ));
+        // 其余走 from_code 兜底
+        assert!(matches!(
+            DbError::from_dm_sqlstate("22001", None, "overflow".into()),
+            DbError::DataError { .. }
+        ));
+    }
+
 }

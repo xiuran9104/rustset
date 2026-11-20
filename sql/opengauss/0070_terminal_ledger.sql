@@ -65,7 +65,7 @@ UPDATE public.infra_flow_definition
        description = '办公网终端 IP 申报：登记 → 主管动态审批（fromContext）→ 配置（分配IP）→ 开通交付确认 → 终端自动入账（资产中心-终端设备）→ 申报结果通知',
        version = version + 1, update_time = now(), updater = 'system'
  WHERE name = '办公网IP申报流程' AND tenant_id = 1 AND deleted = 0
-   AND NOT (definition -> 'steps' @> '[{"key":"register_terminal"}]'::jsonb);
+   AND definition::text NOT LIKE '%"key":"register_terminal"%';
 
 -- 资产中心新增「终端设备」页面（排在云资源前，员工资产高频查看）+ 查询按钮。
 INSERT INTO public.system_menu
