@@ -1,60 +1,50 @@
 <script lang="ts" setup>
-import { onMounted, ref } from 'vue';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+
+import { ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 
-import {
-  Button,
-  Card,
-  message,
-  Modal,
-  Select,
-  Switch,
-  Table,
-  Tag,
-} from 'ant-design-vue';
+import { Card, message, Select } from 'ant-design-vue';
 
+import { useVbenVxeGrid } from '#/adapter/vxe-table';
 import { requestClient } from '#/api/request';
 import { fromInfraResponse } from '#/api/scan/compat';
 
 interface AutomationConfig {
-  id: number;
   automation_type: string;
-  enabled: number;
-  credential_ref?: number | null;
-  scope_config?: string | null;
-  circuit_breaker_threshold: number;
   circuit_breaker_count: number;
+  circuit_breaker_threshold: number;
   circuit_breaker_tripped: number;
+  credential_ref?: null | number;
+  enabled: number;
+  id: number;
   last_executed_at?: string;
   last_result?: string;
-}
-
-interface AuditRow {
-  id: number;
-  automation_type: string;
-  ticket_id?: number;
-  action: string;
-  result: string;
-  detail?: string;
-  duration_ms?: number;
-  create_time: string;
+  scope_config?: null | string;
 }
 
 const configs = ref<AutomationConfig[]>([]);
-const audits = ref<AuditRow[]>([]);
-const loading = ref(false);
-const auditLoading = ref(false);
+
+interface AuditRow {
+  action: string;
+  automation_type: string;
+  create_time: string;
+  detail?: string;
+  duration_ms?: number;
+  id: number;
+  result: string;
+  ticket_id?: number;
+}
+
 const credVisible = ref(false);
 const credSaving = ref(false);
-const credForm = ref({ automationType: '', apiUsername: '', apiPassword: '' });
+const credForm = ref({ apiPassword: '', apiUsername: '', automationType: '' });
 const testing = ref(false);
 const testResult = ref('');
 const scopeVisible = ref(false);
 const scopeSaving = ref(false);
-const scopeForm = ref({ configId: 0, vendor: 'dry_run', endpoint: '', policyGroup: '' });
-const auditPage = ref(1);
-const auditTotal = ref(0);
+const scopeForm = ref({ configId: 0, endpoint: '', policyGroup: '', vendor: 'dry_run' });
 
 const typeLabels: Record<string, string> = {
   cloud_provision: '云资源自动化',
@@ -62,84 +52,106 @@ const typeLabels: Record<string, string> = {
 };
 
 const resultColors: Record<string, string> = {
+  circuit_open: 'purple',
   executed: 'green',
   failed: 'red',
   skipped_manual: 'orange',
-  circuit_open: 'purple',
 };
 
 const resultLabels: Record<string, string> = {
+  circuit_open: '熔断断开',
   executed: '已执行',
   failed: '执行失败',
   skipped_manual: '跳过（人工执行）',
-  circuit_open: '熔断断开',
 };
 
-const configColumns: any[] = [
-  { title: '自动化类型', key: 'automation_type', width: 180 },
-  { title: '开关', key: 'enabled', width: 100 },
-  { title: '熔断状态', key: 'circuit', width: 140 },
-  { title: '连续失败', key: 'circuit_breaker_count', width: 90 },
-  { title: '失败阈值', key: 'circuit_breaker_threshold', width: 90 },
-  { title: '最近执行', key: 'last_executed_at', width: 170 },
-  { title: '最近结果', key: 'last_result', ellipsis: true },
-  { title: '操作', key: 'actions', width: 120, fixed: 'right' },
-];
+/* ---------- 自动化执行开关表（低频配置表，不分页） ---------- */
+const [ConfigGrid, configGridApi] = useVbenVxeGrid({
+  gridOptions: {
+    columns: [
+      { field: 'automation_type', title: '自动化类型', width: 180, slots: { default: 'type' } },
+      { field: 'enabled', title: '开关', width: 100, slots: { default: 'enabled' } },
+      { field: 'circuit', title: '熔断状态', width: 140, slots: { default: 'circuit' } },
+      { field: 'circuit_breaker_count', title: '连续失败', width: 90 },
+      { field: 'circuit_breaker_threshold', title: '失败阈值', width: 90 },
+      { field: 'last_executed_at', title: '最近执行', width: 170 },
+      { field: 'last_result', title: '最近结果', minWidth: 160 },
+      {
+        field: 'action',
+        title: '操作',
+        width: 240,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    pagerConfig: { enabled: false },
+    proxyConfig: {
+      ajax: {
+        query: async () => {
+          const rows = await requestClient.get('/infra/automation-config/list');
+          configs.value = fromInfraResponse(rows) as AutomationConfig[];
+          return { list: configs.value };
+        },
+      },
+    },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: false },
+  } as VxeTableGridOptions<AutomationConfig>,
+  gridEvents: {},
+});
 
-const auditColumns: any[] = [
-  { title: '时间', dataIndex: 'create_time', key: 'create_time', width: 170 },
-  { title: '类型', key: 'automation_type', width: 140 },
-  { title: '工单', dataIndex: 'ticket_id', key: 'ticket_id', width: 70 },
-  { title: '结果', key: 'result', width: 120 },
-  { title: '详情', dataIndex: 'detail', key: 'detail', ellipsis: true },
-  { title: '耗时(ms)', dataIndex: 'duration_ms', key: 'duration_ms', width: 85 },
-];
-
-async function fetchConfigs() {
-  loading.value = true;
-  try {
-    const rows = await requestClient.get('/infra/automation-config/list');
-    configs.value = fromInfraResponse(rows) as any;
-  } catch {
-    message.error('加载失败');
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function fetchAudits() {
-  auditLoading.value = true;
-  try {
-    const page = await requestClient.get('/infra/automation-audit/page', {
-      params: { pageNo: auditPage.value, pageSize: 20 },
-    });
-    const data = fromInfraResponse(page) as any;
-    audits.value = data?.list || [];
-    auditTotal.value = data?.total || 0;
-  } catch {
-    // 审计页加载失败不弹提示
-  } finally {
-    auditLoading.value = false;
-  }
-}
+/* ---------- 审计日志表（服务端分页） ---------- */
+const [AuditGrid] = useVbenVxeGrid({
+  gridOptions: {
+    columns: [
+      { field: 'create_time', title: '时间', width: 170 },
+      { field: 'automation_type', title: '类型', width: 140, slots: { default: 'type' } },
+      { field: 'ticket_id', title: '工单', width: 70 },
+      { field: 'result', title: '结果', width: 130, slots: { default: 'result' } },
+      { field: 'detail', title: '详情', minWidth: 200 },
+      { field: 'duration_ms', title: '耗时(ms)', width: 90 },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: {
+      ajax: {
+        query: async ({ page }) => {
+          // 审计页加载失败不弹提示（沿用原行为）
+          const result = await requestClient
+            .get('/infra/automation-audit/page', {
+              params: { pageNo: page.currentPage, pageSize: page.pageSize },
+            })
+            .catch(() => ({ list: [], total: 0 }));
+          const data = fromInfraResponse(result) as any;
+          return { list: data?.list || [], total: data?.total || 0 };
+        },
+      },
+    },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: false },
+  } as VxeTableGridOptions<AuditRow>,
+  gridEvents: {},
+});
 
 async function toggle(record: any, checked: boolean) {
   try {
     await requestClient.put('/infra/automation-config/update', {
-      id: record.id,
       enabled: checked ? 1 : 0,
+      id: record.id,
     });
     message.success(
       `${typeLabels[record.automation_type] || record.automation_type} 已${checked ? '开启' : '关闭'}`,
     );
-    await fetchConfigs();
+    configGridApi.query();
   } catch {
     message.error('更新失败');
   }
 }
 
 async function openCredential(record: any) {
-  credForm.value = { automationType: record.automation_type, apiUsername: '', apiPassword: '' };
+  credForm.value = { apiPassword: '', apiUsername: '', automationType: record.automation_type };
   try {
     const cred = await requestClient.get('/infra/automation-credential/get', {
       params: { automationType: record.automation_type },
@@ -147,7 +159,9 @@ async function openCredential(record: any) {
     if (cred) {
       credForm.value.apiUsername = (cred as any).api_username || '';
     }
-  } catch { /* 首次配置为空 */ }
+  } catch {
+    /* 首次配置为空 */
+  }
   credVisible.value = true;
 }
 
@@ -159,9 +173,9 @@ async function saveCredential() {
   credSaving.value = true;
   try {
     await requestClient.put('/infra/automation-credential/save', {
-      automationType: credForm.value.automationType,
-      apiUsername: credForm.value.apiUsername,
       apiPassword: credForm.value.apiPassword,
+      apiUsername: credForm.value.apiUsername,
+      automationType: credForm.value.automationType,
     });
     message.success('凭据已保存');
     credVisible.value = false;
@@ -173,10 +187,12 @@ async function saveCredential() {
 }
 
 function openScope(record: any) {
-  let parsed = { vendor: 'dry_run', endpoint: '', policyGroup: '' };
+  let parsed = { endpoint: '', policyGroup: '', vendor: 'dry_run' };
   try {
     if (record.scope_config) parsed = JSON.parse(record.scope_config);
-  } catch { /* 默认值 */ }
+  } catch {
+    /* 默认值 */
+  }
   scopeForm.value = { configId: record.id, ...parsed };
   scopeVisible.value = true;
 }
@@ -192,19 +208,19 @@ async function saveScope() {
   }
   scopeSaving.value = true;
   try {
-    const config = configs.value.find((c: any) => c.id === scopeForm.value.configId);
+    const config = configs.value.find((c) => c.id === scopeForm.value.configId);
     await requestClient.put('/infra/automation-config/update', {
-      id: scopeForm.value.configId,
       enabled: config?.enabled ?? 0,
+      id: scopeForm.value.configId,
       scopeConfig: JSON.stringify({
-        vendor: scopeForm.value.vendor,
         endpoint: scopeForm.value.endpoint,
         policyGroup: scopeForm.value.policyGroup,
+        vendor: scopeForm.value.vendor,
       }),
     });
     message.success('连接配置已保存');
     scopeVisible.value = false;
-    await fetchConfigs();
+    configGridApi.query();
   } catch {
     message.error('保存失败');
   } finally {
@@ -233,23 +249,25 @@ async function testConnection() {
 async function resetBreaker(record: any) {
   try {
     await requestClient.put('/infra/automation-config/update', {
-      id: record.id,
-      credentialRef: record.credential_ref,
-      scopeConfig: record.scope_config,
       circuitBreakerThreshold: record.circuit_breaker_threshold,
+      credentialRef: record.credential_ref,
       enabled: record.enabled,
+      id: record.id,
+      scopeConfig: record.scope_config,
     });
     message.success('已重置熔断计数');
-    await fetchConfigs();
+    configGridApi.query();
   } catch {
     message.error('重置失败');
   }
 }
 
-onMounted(() => {
-  void fetchConfigs();
-  void fetchAudits();
-});
+function scopeTitle() {
+  const type =
+    configs.value.find((c) => c.id === scopeForm.value.configId)
+      ?.automation_type || '';
+  return `${typeLabels[type] || type} — 连接配置`;
+}
 </script>
 
 <template>
@@ -261,67 +279,50 @@ onMounted(() => {
             关闭时工单仅做审批留痕，人工执行；开启时审批通过后自动调用受限 API
           </span>
         </template>
-        <Table
-          :columns="configColumns"
-          :data-source="configs"
-          :loading="loading"
-          row-key="id"
-          size="middle"
-          :pagination="false"
-        >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'automation_type'">
-              {{ typeLabels[record.automation_type] || record.automation_type }}
-            </template>
-            <template v-else-if="column.key === 'enabled'">
-              <Switch
-                :checked="record.enabled === 1"
-                checked-children="开"
-                un-checked-children="关"
-                @change="(v: any) => toggle(record, v)"
-              />
-            </template>
-            <template v-else-if="column.key === 'circuit'">
-              <Tag v-if="record.circuit_breaker_tripped === 1" color="red">
-                熔断已触发
-              </Tag>
-              <Tag v-else-if="record.circuit_breaker_count > 0" color="orange">
-                {{ record.circuit_breaker_count }}/{{ record.circuit_breaker_threshold }}
-              </Tag>
-              <Tag v-else color="green">正常</Tag>
-            </template>
-            <template v-else-if="column.key === 'last_executed_at'">
-              {{ record.last_executed_at || '-' }}
-            </template>
-            <template v-else-if="column.key === 'last_result'">
-              {{ record.last_result || '-' }}
-            </template>
-            <template v-else-if="column.key === 'actions'">
-              <a-space :size="8">
-                <Button size="small" @click="openScope(record)">配置</Button>
-                <Button size="small" @click="openCredential(record)">凭据</Button>
-                <Button
-                  v-if="record.automation_type === 'firewall_provision'"
-                  size="small"
-                  :loading="testing"
-                  @click="testConnection"
-                >
-                  测试
-                </Button>
-                <Button
-                  v-if="record.circuit_breaker_count > 0"
-                  size="small"
-                  @click="resetBreaker(record)"
-                >
-                  重置熔断
-                </Button>
-              </a-space>
-            </template>
+        <ConfigGrid>
+          <template #type="{ row }">
+            {{ typeLabels[row.automation_type] || row.automation_type }}
           </template>
-        </Table>
+          <template #enabled="{ row }">
+            <a-switch
+              :checked="row.enabled === 1"
+              checked-children="开"
+              un-checked-children="关"
+              @change="(v: any) => toggle(row, v)"
+            />
+          </template>
+          <template #circuit="{ row }">
+            <a-tag v-if="row.circuit_breaker_tripped === 1" color="red">熔断已触发</a-tag>
+            <a-tag v-else-if="row.circuit_breaker_count > 0" color="orange">
+              {{ row.circuit_breaker_count }}/{{ row.circuit_breaker_threshold }}
+            </a-tag>
+            <a-tag v-else color="green">正常</a-tag>
+          </template>
+          <template #action="{ row }">
+            <a-space :size="4">
+              <a-button size="small" @click="openScope(row)">配置</a-button>
+              <a-button size="small" @click="openCredential(row)">凭据</a-button>
+              <a-button
+                v-if="row.automation_type === 'firewall_provision'"
+                size="small"
+                :loading="testing"
+                @click="testConnection"
+              >
+                测试
+              </a-button>
+              <a-button
+                v-if="row.circuit_breaker_count > 0"
+                size="small"
+                @click="resetBreaker(row)"
+              >
+                重置熔断
+              </a-button>
+            </a-space>
+          </template>
+        </ConfigGrid>
       </Card>
 
-      <Modal
+      <a-modal
         v-model:open="credVisible"
         :title="`${typeLabels[credForm.automationType] || credForm.automationType} — API 凭据`"
         :confirm-loading="credSaving"
@@ -342,17 +343,17 @@ onMounted(() => {
           </a-form-item>
           <a-alert
             v-if="testResult"
-            :type="testResult.includes('通过') ? 'success' : 'warning'"
             :message="testResult"
+            :type="testResult.includes('通过') ? 'success' : 'warning'"
             show-icon
             style="margin-top: 12px"
           />
         </a-form>
-      </Modal>
+      </a-modal>
 
-      <Modal
+      <a-modal
         v-model:open="scopeVisible"
-        :title="`${typeLabels[configs.find((c: any) => c.id === scopeForm.configId)?.automation_type || ''] || ''} — 连接配置`"
+        :title="scopeTitle()"
         :confirm-loading="scopeSaving"
         @ok="saveScope"
       >
@@ -367,55 +368,31 @@ onMounted(() => {
             </Select>
           </a-form-item>
           <a-form-item label="API 端点" required>
-            <a-input
-              v-model:value="scopeForm.endpoint"
-              placeholder="https://10.0.255.1:443/api"
-            />
+            <a-input v-model:value="scopeForm.endpoint" placeholder="https://10.0.255.1:443/api" />
           </a-form-item>
           <a-form-item label="策略组名称" required>
-            <a-input
-              v-model:value="scopeForm.policyGroup"
-              placeholder="AUTO-GOV（自动化策略专属组）"
-            />
+            <a-input v-model:value="scopeForm.policyGroup" placeholder="AUTO-GOV（自动化策略专属组）" />
           </a-form-item>
           <a-alert
-            type="info"
-            show-icon
             message="适配器只能操作指定策略组内的策略，不会触碰基线规则；dry_run 模式仅记录日志不实际下发。"
+            show-icon
             style="margin-top: 12px"
+            type="info"
           />
         </a-form>
-      </Modal>
+      </a-modal>
 
       <Card title="自动化执行审计日志">
-        <template #extra>
-          <Button size="small" @click="fetchAudits">刷新</Button>
-        </template>
-        <Table
-          :columns="auditColumns"
-          :data-source="audits"
-          :loading="auditLoading"
-          row-key="id"
-          size="small"
-          :pagination="{
-            current: auditPage,
-            pageSize: 20,
-            total: auditTotal,
-            onChange: (p: number) => { auditPage = p; fetchAudits(); },
-            showTotal: (t: number) => `共 ${t} 条`,
-          }"
-        >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'automation_type'">
-              {{ typeLabels[record.automation_type] || record.automation_type }}
-            </template>
-            <template v-else-if="column.key === 'result'">
-              <Tag :color="resultColors[record.result] || 'default'">
-                {{ resultLabels[record.result] || record.result }}
-              </Tag>
-            </template>
+        <AuditGrid>
+          <template #type="{ row }">
+            {{ typeLabels[row.automation_type] || row.automation_type }}
           </template>
-        </Table>
+          <template #result="{ row }">
+            <a-tag :color="resultColors[row.result] || 'default'">
+              {{ resultLabels[row.result] || row.result }}
+            </a-tag>
+          </template>
+        </AuditGrid>
       </Card>
     </div>
   </Page>

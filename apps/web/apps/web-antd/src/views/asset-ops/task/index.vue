@@ -1,57 +1,289 @@
 <script lang="ts" setup>
-import { Page } from '@vben/common-ui';
-import { message } from 'ant-design-vue';
-import { onMounted, onUnmounted } from 'vue';
-import { cancelTask, getTaskList, createTask, deleteTask, retryTask } from '#/api/scan/task';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { ScanTaskApi } from '#/api/scan/task';
-import { useCrudList } from '../composables/useCrudList';
+
+import { onActivated, onMounted, onUnmounted, ref } from 'vue';
+
+import { Page } from '@vben/common-ui';
+
+import { message } from 'ant-design-vue';
+
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
+import {
+  cancelTask,
+  createTask,
+  deleteTask,
+  getTaskList,
+  retryTask,
+} from '#/api/scan/task';
 
 type Task = ScanTaskApi.ScanTask;
-const { loading, modalVisible, searchText, form, filtered, fetchData, openCreate, handleSubmit, handleDelete } = useCrudList<Task>({
-  api: { list: getTaskList, create: createTask, del: (id)=>deleteTask(String(id)) },
-  defaultForm: () => ({ id:'',name:'',target:'',status:'pending',foundAssets:0,foundRisks:0,portPolicy:'COMMON',serviceDetection:true,domainBrute:false,osDetection:false,siteIdentify:false,attemptCount:0,maxAttempts:3,cancelRequested:false,completedTargets:0,createTime:'',nextAttemptAt:'',scanPorts:[],taskKind:'scan',timeoutSeconds:300,totalTargets:0,updateTime:'' }),
-  searchKeys: ['name', 'target'],
+
+// 扫描任务后端为全量 list 接口：query 内按关键字过滤 + 切片分页。
+const visibleTasks = ref<Task[]>([]);
+async function queryTasks(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, unknown>,
+) {
+  const all = await getTaskList();
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const filtered = keyword
+    ? all.filter((row) =>
+        `${row.name} ${row.target}`.toLowerCase().includes(keyword),
+      )
+    : all;
+  visibleTasks.value = filtered; // 供 3s 轮询判断是否有进行中的任务
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: filtered.slice(start, start + page.pageSize),
+    total: filtered.length,
+  };
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '搜索任务或目标' },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { type: 'seq', title: '序号', width: 50 },
+      { field: 'name', title: '名称', minWidth: 180 },
+      { field: 'target', title: '目标', minWidth: 180 },
+      { field: 'status', title: '状态', width: 105, slots: { default: 'status' } },
+      { field: 'portPolicy', title: '策略', width: 80 },
+      {
+        field: 'attemptCount',
+        title: '尝试',
+        width: 70,
+        slots: { default: 'attempts' },
+      },
+      { field: 'foundAssets', title: '资产', width: 60 },
+      { field: 'foundRisks', title: '风险', width: 60 },
+      { field: 'startTime', title: '时间', width: 160 },
+      {
+        field: 'action',
+        title: '操作',
+        width: 170,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    pagerConfig: { pageSize: 15 },
+    proxyConfig: { ajax: { query: queryTasks } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<Task>,
+  gridEvents: {},
 });
-const columns = [
-  { title:'名称', dataIndex:'name', width:180 },{ title:'目标', dataIndex:'target', ellipsis:true },
-  { title:'状态', dataIndex:'status', width:105 },{ title:'策略', dataIndex:'portPolicy', width:80 },
-  { title:'尝试', key:'attempts', width:70 },
-  { title:'资产', dataIndex:'foundAssets', width:60 },{ title:'风险', dataIndex:'foundRisks', width:60 },
-  { title:'时间', dataIndex:'startTime', width:160 },{ title:'操作', key:'actions', width:150, fixed:'right' },
-];
-const stC:Record<string,string>={pending:'default',queued:'blue',retrying:'orange',running:'processing',completed:'green',failed:'red',cancelled:'default'};
-const stL:Record<string,string>={pending:'待执行',queued:'排队中',retrying:'等待重试',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
-async function handleCancel(id:string){await cancelTask(id);message.success('已请求取消任务');await fetchData();}
-async function handleRetry(id:string){await retryTask(id);message.success('任务已重新排队');await fetchData();}
-let refreshTimer:number|undefined;
-onMounted(()=>{refreshTimer=window.setInterval(()=>{if(filtered.value.some((task)=>['queued','retrying','running'].includes(task.status)))fetchData();},3000);});
-onUnmounted(()=>{if(refreshTimer)window.clearInterval(refreshTimer);});
+
+// keep-alive 标签页切回时刷新列表
+onActivated(() => {
+  gridApi.query();
+});
+
+// 有排队/进行中的任务时每 3s 自动刷新
+let refreshTimer: number | undefined;
+onMounted(() => {
+  refreshTimer = window.setInterval(() => {
+    if (
+      visibleTasks.value.some((task) =>
+        ['queued', 'retrying', 'running'].includes(task.status),
+      )
+    ) {
+      gridApi.query();
+    }
+  }, 3000);
+});
+onUnmounted(() => {
+  if (refreshTimer) window.clearInterval(refreshTimer);
+});
+
+/* ---------- 行操作 ---------- */
+async function handleCancel(row: Task) {
+  await cancelTask(row.id);
+  message.success('已请求取消任务');
+  gridApi.query();
+}
+async function handleRetry(row: Task) {
+  await retryTask(row.id);
+  message.success('任务已重新排队');
+  gridApi.query();
+}
+async function handleDelete(row: Task) {
+  try {
+    await deleteTask(row.id);
+    message.success('删除成功');
+    gridApi.query();
+  } catch {
+    message.error('删除失败');
+  }
+}
+
+/* ---------- 新建任务弹窗（沿用原表单结构） ---------- */
+const modalVisible = ref(false);
+function defaultTaskForm(): Task {
+  return {
+    attemptCount: 0,
+    cancelRequested: false,
+    completedTargets: 0,
+    createTime: '',
+    domainBrute: false,
+    foundAssets: 0,
+    foundRisks: 0,
+    id: '',
+    maxAttempts: 3,
+    name: '',
+    nextAttemptAt: '',
+    osDetection: false,
+    portPolicy: 'COMMON',
+    scanPorts: [],
+    serviceDetection: true,
+    siteIdentify: false,
+    startTime: '',
+    status: 'pending',
+    target: '',
+    taskKind: 'scan',
+    timeoutSeconds: 300,
+    totalTargets: 0,
+    updateTime: '',
+  };
+}
+const form = ref<Task>(defaultTaskForm());
+
+function openCreate() {
+  form.value = defaultTaskForm();
+  modalVisible.value = true;
+}
+
+async function handleSubmit() {
+  try {
+    await createTask(form.value);
+    message.success('创建成功');
+    modalVisible.value = false;
+    gridApi.query();
+  } catch {
+    message.error('保存失败');
+  }
+}
+
+const statusColor: Record<string, string> = {
+  cancelled: 'default',
+  completed: 'green',
+  failed: 'red',
+  pending: 'default',
+  queued: 'blue',
+  retrying: 'orange',
+  running: 'processing',
+};
+const statusLabel: Record<string, string> = {
+  cancelled: '已取消',
+  completed: '已完成',
+  failed: '失败',
+  pending: '待执行',
+  queued: '排队中',
+  retrying: '等待重试',
+  running: '运行中',
+};
 </script>
 
 <template>
   <Page auto-content-height>
-    <div style="padding:16px">
-      <a-page-header title="扫描任务" sub-title="配置目标和扫描策略" style="margin-bottom:16px;padding:0" />
-      <a-space :size="20" style="margin-bottom:20px" wrap><a-button v-access:code="['infra:task:create']" type="primary" @click="openCreate"><Icon icon="lucide:plus" /> 创建扫描任务</a-button><a-input-search v-model:value="searchText" placeholder="搜索任务或目标" style="width:260px" allow-clear/><a-button @click="fetchData"><Icon icon="lucide:refresh-cw" /> 刷新</a-button></a-space>
-      <a-card style="border-radius:8px" size="small">
-        <a-table :columns="columns" :data-source="filtered" :loading="loading" row-key="id" size="middle" :pagination="{pageSize:15}">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key==='status'"><a-tooltip :title="record.errorMessage"><a-badge :status="record.status==='running'?'processing':record.status==='completed'?'success':record.status==='failed'?'error':'default'" /><a-tag :color="stC[record.status]" style="margin-left:4px">{{ stL[record.status]||record.status }}</a-tag></a-tooltip></template>
-            <template v-if="column.key==='attempts'">{{ record.attemptCount||0 }}/{{ record.maxAttempts||3 }}</template>
-            <template v-if="column.key==='actions'"><a-space size="small"><a-popconfirm v-if="['queued','retrying','running'].includes(record.status)" title="确认取消任务?" @confirm="handleCancel(record.id)"><a-button v-access:code="['infra:task:execute']" type="link" size="small">取消</a-button></a-popconfirm><a-button v-if="['failed','cancelled'].includes(record.status)" v-access:code="['infra:task:execute']" type="link" size="small" @click="handleRetry(record.id)">重试</a-button><a-popconfirm title="确认删除?" @confirm="handleDelete(record.id)"><a-button v-access:code="['infra:task:delete']" type="link" size="small" danger>删除</a-button></a-popconfirm></a-space></template>
-          </template>
-        </a-table>
-      </a-card>
-      <a-modal v-model:open="modalVisible" title="新建扫描任务" @ok="handleSubmit" width="500px">
-        <a-form v-if="form" layout="vertical">
-          <a-form-item label="任务名称" required><a-input v-model:value="form.name" placeholder="例如：核心网段扫描" /></a-form-item>
-          <a-form-item label="目标" required extra="每个任务最多 64 个明确 IP，使用逗号、分号或空格分隔"><a-textarea v-model:value="form.target" placeholder="192.168.1.10, 10.0.0.20" :rows="2" /></a-form-item>
-          <a-row :gutter="16">
-            <a-col :span="12"><a-form-item label="端口策略"><a-select v-model:value="form.portPolicy"><a-select-option value="COMMON">常用端口</a-select-option><a-select-option value="TOP1000">1-1000 + 常用高端口</a-select-option><a-select-option value="ALL">全端口</a-select-option></a-select></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="服务识别"><a-switch v-model:checked="form.serviceDetection" /></a-form-item></a-col>
-          </a-row>
-        </a-form>
-      </a-modal>
-    </div>
+    <Grid table-title="扫描任务">
+      <template #toolbar-tools>
+        <TableAction
+          :actions="[
+            {
+              label: '创建扫描任务',
+              type: 'primary',
+              icon: ACTION_ICON.ADD,
+              auth: ['infra:task:create'],
+              onClick: openCreate,
+            },
+          ]"
+        />
+      </template>
+      <template #status="{ row }">
+        <a-tooltip :title="row.errorMessage">
+          <a-badge
+            :status="
+              row.status === 'running'
+                ? 'processing'
+                : row.status === 'completed'
+                  ? 'success'
+                  : row.status === 'failed'
+                    ? 'error'
+                    : 'default'
+            "
+          />
+          <a-tag :color="statusColor[row.status]" style="margin-left: 4px">
+            {{ statusLabel[row.status] || row.status }}
+          </a-tag>
+        </a-tooltip>
+      </template>
+      <template #attempts="{ row }">
+        {{ row.attemptCount || 0 }}/{{ row.maxAttempts || 3 }}
+      </template>
+      <template #action="{ row }">
+        <TableAction
+          :actions="[
+            {
+              label: '取消',
+              type: 'link',
+              ifShow: ['queued', 'retrying', 'running'].includes(row.status),
+              auth: ['infra:task:execute'],
+              popConfirm: {
+                title: '确认取消任务?',
+                confirm: handleCancel.bind(null, row),
+              },
+            },
+            {
+              label: '重试',
+              type: 'link',
+              ifShow: ['failed', 'cancelled'].includes(row.status),
+              auth: ['infra:task:execute'],
+              onClick: handleRetry.bind(null, row),
+            },
+            {
+              label: '删除',
+              type: 'link',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['infra:task:delete'],
+              popConfirm: {
+                title: '确认删除?',
+                confirm: handleDelete.bind(null, row),
+              },
+            },
+          ]"
+        />
+      </template>
+    </Grid>
+
+    <a-modal
+      v-model:open="modalVisible"
+      title="新建扫描任务"
+      width="500px"
+      @ok="handleSubmit"
+    >
+      <a-form layout="vertical">
+        <a-form-item label="任务名称" required><a-input v-model:value="form.name" placeholder="例如：核心网段扫描" /></a-form-item>
+        <a-form-item label="目标" required extra="每个任务最多 64 个明确 IP，使用逗号、分号或空格分隔"><a-textarea v-model:value="form.target" placeholder="192.168.1.10, 10.0.0.20" :rows="2" /></a-form-item>
+        <a-row :gutter="16">
+          <a-col :span="12"><a-form-item label="端口策略"><a-select v-model:value="form.portPolicy"><a-select-option value="COMMON">常用端口</a-select-option><a-select-option value="TOP1000">1-1000 + 常用高端口</a-select-option><a-select-option value="ALL">全端口</a-select-option></a-select></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="服务识别"><a-switch v-model:checked="form.serviceDetection" /></a-form-item></a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
   </Page>
 </template>

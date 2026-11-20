@@ -1,81 +1,360 @@
 <script lang="ts" setup>
-import { computed, onActivated, ref, onMounted } from 'vue';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type { ScanBusinessApplicationApi } from '#/api/scan/business-application';
+import type { SystemUserApi } from '#/api/system/user';
+
+import { onActivated, onMounted, ref } from 'vue';
+
 import { Page } from '@vben/common-ui';
+
 import { message } from 'ant-design-vue';
-import { getBusinessApplicationList, createBusinessApplication, updateBusinessApplication, deleteBusinessApplication, getApplicationEndpoints, addApplicationEndpoint } from '#/api/scan/business-application';
+
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
+import {
+  addApplicationEndpoint,
+  createBusinessApplication,
+  deleteBusinessApplication,
+  getApplicationEndpoints,
+  getBusinessApplicationList,
+  updateBusinessApplication,
+} from '#/api/scan/business-application';
 import { getCloudResourceList } from '#/api/scan/cloud-resource';
 import { getPhysicalResourceList } from '#/api/scan/physical-resource';
 import { getSimpleUserList } from '#/api/system/user';
-import { useLocalTableSearch } from '../composables/useLocalTableSearch';
-interface App { id?: number; name: string; description?: string; owner_user_id?: number; status?: number; }
-const data = ref<App[]>([]); const loading = ref(false); const modalVisible = ref(false); const editingId = ref<number | undefined>();
-const { filteredRows, searchText } = useLocalTableSearch(data, ['name', 'description']);
-const form = ref<App>({ name: '', description: '' });
-const epVisible = ref(false); const epAppId = ref(0); const endpoints = ref<any[]>([]); const epForm = ref({ protocol: 'TCP', dest_ip: '', nat_ip: '', dest_port: '', domain: '' });
-const users = ref<any[]>([]); const cloudResources = ref<any[]>([]); const physicalResources = ref<any[]>([]);
-function ownerName(id?: number) { const u = users.value.find(item => item.id === id); return u?.nickname || u?.username || '-'; }
-function assetCount(appId: number | undefined, rows: any[]) { return rows.filter(item => item.application_id === appId).length; }
-const columns = [{ title: '名称', dataIndex: 'name' }, { title: '状态', key: 'status', width: 85 }, { title: '负责人', key: 'owner_user_id', width: 110 }, { title: '云资源', key: 'cloud_count', width: 85 }, { title: '物理资源', key: 'physical_count', width: 85 }, { title: '描述', dataIndex: 'description' }, { title: '操作', key: 'actions', width: 280 }];
-// 用户参考数据走 simple-list（全量、无 200 条截断），替代 getUserPage(500)
-async function fetchData() { loading.value = true; try { const [appRows, cloudRows, physicalRows, userRows] = await Promise.all([getBusinessApplicationList(), getCloudResourceList(), getPhysicalResourceList(), getSimpleUserList()]); data.value = appRows as any; cloudResources.value = cloudRows as any; physicalResources.value = physicalRows as any; users.value = userRows as any; } catch { message.error('加载失败'); } finally { loading.value = false; } }
-onMounted(fetchData);
-onActivated(fetchData);
-function openCreate() { editingId.value = undefined; form.value = { name: '', description: '', owner_user_id: undefined, status: 0 }; modalVisible.value = true; }
-const activeTab = ref('active');
-const statusFiltered = computed(() => filteredRows.value.filter((item: any) => (activeTab.value === 'active' ? (item.status ?? 0) === 0 : item.status === 1)));
-async function toggleArchive(record: any) {
-  const next = (record.status ?? 0) === 0 ? 1 : 0;
-  await updateBusinessApplication(record.id!, { ...record, status: next } as any);
-  message.success(next === 1 ? '已归档' : '已恢复在用');
-  await fetchData();
+
+interface App {
+  description?: string;
+  id?: number;
+  name: string;
+  owner_user_id?: number;
+  status?: number;
 }
-function openEdit(r: App) { editingId.value = r.id; form.value = { ...r }; modalVisible.value = true; }
-async function handleSubmit() { if (editingId.value) { await updateBusinessApplication(editingId.value, form.value as any); message.success('更新成功'); } else { await createBusinessApplication(form.value as any); message.success('创建成功'); } modalVisible.value = false; fetchData(); }
-async function openEndpoints(app: App) { epAppId.value = app.id!; endpoints.value = (await getApplicationEndpoints(app.id!)) as any; epVisible.value = true; }
-async function addEp() { await addApplicationEndpoint(epAppId.value, epForm.value as any); message.success('接口添加成功'); endpoints.value = (await getApplicationEndpoints(epAppId.value)) as any; }
+
+/* ---------- 参考数据：用户（负责人映射 + 表单下拉）、云/物理资源（计数列） ---------- */
+const users = ref<SystemUserApi.User[]>([]);
+const cloudResources = ref<{ application_id?: number }[]>([]);
+const physicalResources = ref<{ application_id?: number }[]>([]);
+// 用户参考数据走 simple-list（全量、无 200 条截断），替代 getUserPage(500)
+async function loadReference() {
+  try {
+    const [userRows, cloudRows, physicalRows] = await Promise.all([
+      getSimpleUserList(),
+      getCloudResourceList(),
+      getPhysicalResourceList(),
+    ]);
+    users.value = userRows;
+    cloudResources.value = cloudRows;
+    physicalResources.value = physicalRows;
+  } catch {
+    message.error('加载失败');
+  }
+}
+function ownerName(id?: number) {
+  const u = users.value.find((item) => item.id === id);
+  return u?.nickname || u?.username || '-';
+}
+function assetCount(
+  appId: number | undefined,
+  rows: { application_id?: number }[],
+) {
+  return rows.filter((item) => item.application_id === appId).length;
+}
+
+const activeTab = ref('active');
+
+// 业务应用后端为全量 list 接口：query 内按归档状态（tab）+ 关键字过滤后切片分页。
+async function queryApps(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, unknown>,
+) {
+  const all = (await getBusinessApplicationList()) as App[];
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const wantedStatus = activeTab.value === 'active' ? 0 : 1;
+  const filtered = all.filter((item) => {
+    if ((item.status ?? 0) !== wantedStatus) return false;
+    if (!keyword) return true;
+    return [item.name, item.description]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(keyword));
+  });
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: filtered.slice(start, start + page.pageSize),
+    total: filtered.length,
+  };
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '搜索应用名称或描述' },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { type: 'seq', title: '序号', width: 50 },
+      { field: 'name', title: '名称' },
+      {
+        field: 'status',
+        title: '状态',
+        width: 85,
+        slots: { default: 'status' },
+      },
+      {
+        field: 'owner_user_id',
+        title: '负责人',
+        width: 110,
+        slots: { default: 'owner' },
+      },
+      { title: '云资源', width: 85, slots: { default: 'cloudCount' } },
+      { title: '物理资源', width: 85, slots: { default: 'physicalCount' } },
+      { field: 'description', title: '描述' },
+      {
+        field: 'action',
+        title: '操作',
+        width: 280,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: { ajax: { query: queryApps } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<App>,
+  gridEvents: {},
+});
+
+onMounted(() => {
+  void loadReference();
+});
+// keep-alive 标签页切回时刷新，资源归属与负责人参考数据不会过期
+onActivated(() => {
+  gridApi.query();
+  void loadReference();
+});
+
+/* ---------- 新建/编辑弹窗（沿用原表单结构） ---------- */
+const modalVisible = ref(false);
+const editingId = ref<number | undefined>();
+const form = ref<App>({ description: '', name: '' });
+
+function openCreate() {
+  editingId.value = undefined;
+  form.value = {
+    description: '',
+    name: '',
+    owner_user_id: undefined,
+    status: 0,
+  };
+  modalVisible.value = true;
+}
+function openEdit(row: App) {
+  editingId.value = row.id;
+  form.value = { ...row };
+  modalVisible.value = true;
+}
+async function handleSubmit() {
+  if (editingId.value) {
+    await updateBusinessApplication(editingId.value, form.value as any);
+    message.success('更新成功');
+  } else {
+    await createBusinessApplication(form.value as any);
+    message.success('创建成功');
+  }
+  modalVisible.value = false;
+  gridApi.query();
+}
+async function toggleArchive(row: App) {
+  const next = (row.status ?? 0) === 0 ? 1 : 0;
+  await updateBusinessApplication(row.id!, { ...row, status: next } as any);
+  message.success(next === 1 ? '已归档' : '已恢复在用');
+  gridApi.query();
+}
+async function handleDelete(row: App) {
+  await deleteBusinessApplication(row.id!);
+  message.success('删除成功');
+  gridApi.query();
+}
+
+/* ---------- 应用接口弹窗（沿用原结构） ---------- */
+const epVisible = ref(false);
+const epAppId = ref(0);
+const endpoints = ref<ScanBusinessApplicationApi.ApplicationEndpoint[]>([]);
+const epForm = ref({
+  dest_ip: '',
+  dest_port: '',
+  domain: '',
+  nat_ip: '',
+  protocol: 'TCP',
+});
+async function openEndpoints(app: App) {
+  epAppId.value = app.id!;
+  endpoints.value = await getApplicationEndpoints(app.id!);
+  epVisible.value = true;
+}
+async function addEp() {
+  await addApplicationEndpoint(epAppId.value, epForm.value as any);
+  message.success('接口添加成功');
+  endpoints.value = await getApplicationEndpoints(epAppId.value);
+}
 </script>
+
 <template>
   <Page auto-content-height>
-    <div style="padding:16px">
-      <a-space :size="24" style="margin-bottom:20px"><a-button v-access:code="['infra:business-application:create']" type="primary" @click="openCreate">新建应用</a-button><a-input-search v-model:value="searchText" allow-clear placeholder="搜索应用名称或描述" style="width:260px" /><a-button @click="fetchData">刷新</a-button></a-space>
-      <a-tabs v-model:active-key="activeTab" size="small">
-        <a-tab-pane key="active" tab="在用" />
-        <a-tab-pane key="archived" tab="已归档" />
-      </a-tabs>
-      <a-table :columns="columns" :data-source="statusFiltered" :loading="loading" row-key="id" size="middle" :pagination="{pageSize:20}">
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'status'"><a-tag :color="(record.status ?? 0) === 0 ? 'green' : 'default'">{{ (record.status ?? 0) === 0 ? '在用' : '已归档' }}</a-tag></template>
-          <template v-else-if="column.key === 'owner_user_id'">{{ ownerName(record.owner_user_id) }}</template>
-          <template v-else-if="column.key === 'cloud_count'"><a-tag color="blue">{{ assetCount(record.id, cloudResources) }}</a-tag></template>
-          <template v-else-if="column.key === 'physical_count'"><a-tag color="cyan">{{ assetCount(record.id, physicalResources) }}</a-tag></template>
-          <template v-else-if="column.key === 'actions'">
-            <a-space :size="12">
-              <a-button size="small" @click="openEndpoints(record)">接口</a-button>
-              <a-button v-access:code="['infra:business-application:update']" size="small" @click="openEdit(record)">编辑</a-button>
-              <a-button v-access:code="['infra:business-application:update']" size="small" @click="toggleArchive(record)">{{ (record.status ?? 0) === 0 ? '归档' : '恢复' }}</a-button>
-              <a-popconfirm title="确认删除?" @confirm="deleteBusinessApplication(record.id!).then(fetchData)"><a-button v-access:code="['infra:business-application:delete']" size="small" danger>删除</a-button></a-popconfirm>
-            </a-space>
-          </template>
-        </template>
-      </a-table>
-      <a-modal v-model:open="modalVisible" :title="editingId ? '编辑应用' : '新建应用'" @ok="handleSubmit" width="500px">
-        <a-form layout="vertical">
-          <a-form-item label="名称" required><a-input v-model:value="form.name" /></a-form-item>
-          <a-form-item label="描述"><a-textarea v-model:value="form.description" /></a-form-item>
-          <a-form-item label="负责人"><a-select v-model:value="form.owner_user_id" :options="users.map(u => ({ value: u.id, label: u.nickname || u.username }))" placeholder="请选择负责人" show-search option-filter-prop="label" allow-clear /></a-form-item>
-        </a-form>
-      </a-modal>
-      <a-modal v-model:open="epVisible" title="应用接口" width="700px" :footer="null">
-        <a-table :columns="[{title:'协议',dataIndex:'protocol'},{title:'目标IP',dataIndex:'dest_ip'},{title:'NAT IP',dataIndex:'nat_ip'},{title:'端口',dataIndex:'dest_port'},{title:'域名',dataIndex:'domain'}]" :data-source="endpoints" row-key="id" size="small" :pagination="false" style="margin-bottom:16px" />
-        <a-divider>添加接口</a-divider>
-        <a-form layout="inline">
-          <a-form-item label="协议"><a-select v-model:value="epForm.protocol" style="width:100px"><a-select-option value="TCP">TCP</a-select-option><a-select-option value="UDP">UDP</a-select-option><a-select-option value="HTTP">HTTP</a-select-option></a-select></a-form-item>
-          <a-form-item label="目标IP"><a-input v-model:value="epForm.dest_ip" style="width:130px" /></a-form-item>
-          <a-form-item label="NAT IP"><a-input v-model:value="epForm.nat_ip" style="width:130px" /></a-form-item>
-          <a-form-item label="端口"><a-input v-model:value="epForm.dest_port" style="width:80px" /></a-form-item>
-          <a-form-item><a-button v-access:code="['infra:business-application:update']" type="primary" @click="addEp">添加</a-button></a-form-item>
-        </a-form>
-      </a-modal>
-    </div>
+    <a-tabs v-model:active-key="activeTab" size="small" @change="gridApi.query()">
+      <a-tab-pane key="active" tab="在用" />
+      <a-tab-pane key="archived" tab="已归档" />
+    </a-tabs>
+    <Grid table-title="业务应用">
+      <template #toolbar-tools>
+        <TableAction
+          :actions="[
+            {
+              label: '新建应用',
+              type: 'primary',
+              icon: ACTION_ICON.ADD,
+              auth: ['infra:business-application:create'],
+              onClick: openCreate,
+            },
+          ]"
+        />
+      </template>
+      <template #status="{ row }">
+        <a-tag :color="(row.status ?? 0) === 0 ? 'green' : 'default'">
+          {{ (row.status ?? 0) === 0 ? '在用' : '已归档' }}
+        </a-tag>
+      </template>
+      <template #owner="{ row }">{{ ownerName(row.owner_user_id) }}</template>
+      <template #cloudCount="{ row }">
+        <a-tag color="blue">{{ assetCount(row.id, cloudResources) }}</a-tag>
+      </template>
+      <template #physicalCount="{ row }">
+        <a-tag color="cyan">{{ assetCount(row.id, physicalResources) }}</a-tag>
+      </template>
+      <template #action="{ row }">
+        <TableAction
+          :actions="[
+            {
+              label: '接口',
+              type: 'link',
+              icon: ACTION_ICON.VIEW,
+              onClick: openEndpoints.bind(null, row),
+            },
+            {
+              label: '编辑',
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['infra:business-application:update'],
+              onClick: openEdit.bind(null, row),
+            },
+            {
+              label: (row.status ?? 0) === 0 ? '归档' : '恢复',
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['infra:business-application:update'],
+              onClick: toggleArchive.bind(null, row),
+            },
+            {
+              label: '删除',
+              type: 'link',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['infra:business-application:delete'],
+              popConfirm: {
+                title: '确认删除?',
+                confirm: handleDelete.bind(null, row),
+              },
+            },
+          ]"
+        />
+      </template>
+    </Grid>
+
+    <a-modal
+      v-model:open="modalVisible"
+      :title="editingId ? '编辑应用' : '新建应用'"
+      @ok="handleSubmit"
+      width="500px"
+    >
+      <a-form layout="vertical">
+        <a-form-item label="名称" required
+          ><a-input v-model:value="form.name"
+        /></a-form-item>
+        <a-form-item label="描述"
+          ><a-textarea v-model:value="form.description"
+        /></a-form-item>
+        <a-form-item label="负责人"
+          ><a-select
+            v-model:value="form.owner_user_id"
+            :options="
+              users.map((u) => ({
+                value: u.id,
+                label: u.nickname || u.username,
+              }))
+            "
+            placeholder="请选择负责人"
+            show-search
+            option-filter-prop="label"
+            allow-clear
+        /></a-form-item>
+      </a-form>
+    </a-modal>
+    <a-modal
+      v-model:open="epVisible"
+      title="应用接口"
+      width="700px"
+      :footer="null"
+    >
+      <a-table
+        :columns="[
+          { title: '协议', dataIndex: 'protocol' },
+          { title: '目标IP', dataIndex: 'dest_ip' },
+          { title: 'NAT IP', dataIndex: 'nat_ip' },
+          { title: '端口', dataIndex: 'dest_port' },
+          { title: '域名', dataIndex: 'domain' },
+        ]"
+        :data-source="endpoints"
+        row-key="id"
+        size="small"
+        :pagination="false"
+        style="margin-bottom: 16px"
+      />
+      <a-divider>添加接口</a-divider>
+      <a-form layout="inline">
+        <a-form-item label="协议"
+          ><a-select v-model:value="epForm.protocol" style="width: 100px"
+            ><a-select-option value="TCP">TCP</a-select-option
+            ><a-select-option value="UDP">UDP</a-select-option
+            ><a-select-option value="HTTP">HTTP</a-select-option></a-select
+          ></a-form-item
+        >
+        <a-form-item label="目标IP"
+          ><a-input v-model:value="epForm.dest_ip" style="width: 130px"
+        /></a-form-item>
+        <a-form-item label="NAT IP"
+          ><a-input v-model:value="epForm.nat_ip" style="width: 130px"
+        /></a-form-item>
+        <a-form-item label="端口"
+          ><a-input v-model:value="epForm.dest_port" style="width: 80px"
+        /></a-form-item>
+        <a-form-item
+          ><a-button
+            v-access:code="['infra:business-application:update']"
+            type="primary"
+            @click="addEp"
+            >添加</a-button
+          ></a-form-item
+        >
+      </a-form>
+    </a-modal>
   </Page>
 </template>

@@ -1,28 +1,21 @@
 <script lang="ts" setup>
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+
 import { computed, onActivated, onMounted, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
-import {
-  Button,
-  Input,
-  message,
-  Popconfirm,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Textarea,
-} from 'ant-design-vue';
+import { Input, message, Select, Textarea } from 'ant-design-vue';
 
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
+import { startFlowInstance } from '#/api/asset-ops/flow';
+import { getBusinessApplicationList } from '#/api/scan/business-application';
 import {
   approveTicket,
   deliverTicket,
   getResourceTicketList,
 } from '#/api/scan/resource-ticket';
-import { startFlowInstance } from '#/api/asset-ops/flow';
-import { getBusinessApplicationList } from '#/api/scan/business-application';
-import { useUserStore } from '@vben/stores';
 
 import FlowActionModal from '../components/FlowActionModal.vue';
 import {
@@ -55,7 +48,6 @@ interface NetworkTicket {
 }
 
 const data = ref<NetworkTicket[]>([]);
-const loading = ref(false);
 const modalVisible = ref(false);
 const submitting = ref(false);
 const applications = ref<any[]>([]);
@@ -101,7 +93,7 @@ const {
   openFlowAction,
   submitFlowAction,
   todoFor,
-} = useFlowTicket<NetworkTicket>({ onChanged: fetchData });
+} = useFlowTicket<NetworkTicket>({ onChanged: () => gridApi.query() });
 
 const tabs = [
   { key: 'mine', label: '我的申请', statuses: [] },
@@ -122,22 +114,74 @@ const filteredTickets = computed(() => {
   return data.value.filter((ticket) => tab.statuses.includes(ticket.ticket_status || ''));
 });
 
-const columns: any[] = [
-  { title: '策略单名称', dataIndex: 'ecs_name', key: 'ecs_name', width: 200 },
-  { title: '归属应用', dataIndex: 'application_name', key: 'application_name', width: 120 },
-  { title: '防火墙', dataIndex: 'fw_firewall_name', key: 'fw_firewall_name', width: 100 },
-  { title: '源地址 → 目的地址', key: 'addresses', width: 240 },
-  { title: '端口', dataIndex: 'fw_dest_port', key: 'fw_dest_port', width: 80 },
-  { title: '协议', dataIndex: 'fw_protocol', key: 'fw_protocol', width: 70 },
-  { title: '风险', dataIndex: 'risk_level', key: 'risk_level', width: 80 },
-  { title: '状态', dataIndex: 'ticket_status', key: 'ticket_status', width: 90 },
-  { title: '申请人', dataIndex: 'applicant_name', key: 'applicant_name', width: 90 },
-  { title: '申请日期', dataIndex: 'created_at', key: 'created_at', width: 105 },
-  { title: '操作', key: 'actions', width: 220, fixed: 'right' },
-];
+/* ---------- 表格（数据 = 页签过滤 + 本地切片分页） ---------- */
+async function queryTickets(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, any>,
+) {
+  // 每次查询重拉工单 + 参考数据 + 待办，与 fetchData 同源。
+  await fetchData();
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const rows = filteredTickets.value.filter((t: any) =>
+    keyword
+      ? [t.ecs_name, t.fw_source_address, t.fw_dest_address, t.applicant_name]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(keyword))
+      : true,
+  );
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: rows.slice(start, start + page.pageSize),
+    total: rows.length,
+  };
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: {
+          allowClear: true,
+          placeholder: '搜索策略单、地址或申请人',
+        },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { field: 'ecs_name', title: '策略单名称', minWidth: 180 },
+      { field: 'application_name', title: '归属应用', width: 120 },
+      { field: 'fw_firewall_name', title: '防火墙', width: 100 },
+      { field: 'addresses', title: '源地址 → 目的地址', width: 240, slots: { default: 'addresses' } },
+      { field: 'fw_dest_port', title: '端口', width: 80 },
+      { field: 'fw_protocol', title: '协议', width: 70 },
+      { field: 'risk_level', title: '风险', width: 90, slots: { default: 'risk' } },
+      { field: 'ticket_status', title: '状态', width: 90, slots: { default: 'status' } },
+      { field: 'applicant_name', title: '申请人', width: 90 },
+      { field: 'created_at', title: '申请日期', width: 105 },
+      {
+        field: 'action',
+        title: '操作',
+        width: 220,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: { ajax: { query: queryTickets } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<NetworkTicket>,
+  gridEvents: {},
+});
 
 async function fetchData() {
-  loading.value = true;
   try {
     const [tickets, appRows] = await Promise.all([
       getResourceTicketList(),
@@ -156,12 +200,10 @@ async function fetchData() {
     applications.value = appRows as any;
   } catch {
     message.error('加载失败');
-  } finally {
-    loading.value = false;
   }
 }
-onMounted(fetchData);
-onActivated(fetchData);
+onMounted(() => gridApi.query());
+onActivated(() => gridApi.query());
 
 function openCreate() {
   form.value = {
@@ -234,7 +276,7 @@ async function handleSubmit() {
     });
     message.success('策略申请已提交流程审批（我的待办/流程实例处理）');
     modalVisible.value = false;
-    await fetchData();
+    gridApi.query();
   } finally {
     submitting.value = false;
   }
@@ -246,123 +288,125 @@ async function handleApprove(ticket: NetworkTicket, approved: boolean) {
     comment: approved ? '审批通过' : '审批拒绝',
   });
   message.success(result?.message || '操作成功');
-  await fetchData();
+  gridApi.query();
 }
 
 async function handleDeliver(ticket: NetworkTicket) {
   await deliverTicket(ticket.id!, { comment: '策略已下发设备' });
   message.success('策略已下发，台账已登记');
-  await fetchData();
+  gridApi.query();
 }
 </script>
 
 <template>
   <Page auto-content-height>
     <div style="padding: 16px">
-      <a-space :size="24" style="margin-bottom: 16px">
-        <Button
-          v-access:code="['infra:resource-ticket:create']"
-          type="primary"
-          @click="openCreate"
-        >
-          策略申请
-        </Button>
-        <Button @click="fetchData">刷新</Button>
-        <a-radio-group v-model:value="activeTab" button-style="solid">
-          <a-radio-button v-for="tab in tabs" :key="tab.key" :value="tab.key">
-            {{ tab.label }}
-          </a-radio-button>
-        </a-radio-group>
-      </a-space>
-
-      <Table
-        :columns="columns"
-        :data-source="filteredTickets"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :pagination="{ pageSize: 20 }"
+      <a-radio-group
+        v-model:value="activeTab"
+        button-style="solid"
+        style="margin-bottom: 8px"
+        @change="gridApi.query()"
       >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'addresses'">
-            {{ record.fw_source_address || '-' }} → {{ record.fw_dest_address || '-' }}
-          </template>
-          <template v-else-if="column.key === 'risk_level'">
-            <Tag :color="record.risk_level === 'high' ? 'red' : 'default'">
-              {{ record.risk_level === 'high' ? '高危端口' : '正常' }}
-            </Tag>
-          </template>
-          <template v-else-if="column.key === 'ticket_status'">
-            <Tag :color="statusMap[record.ticket_status]?.color || 'default'">
-              {{ statusMap[record.ticket_status]?.label || record.ticket_status }}
-            </Tag>
-          </template>
-          <template v-else-if="column.key === 'actions'">
-            <Space :size="8">
-              <template v-if="record.ticket_status === 'pending_approval'">
-                <template v-if="record.flowStatus === 'running' && todoFor(record)">
-                  <Button
-                    v-access:code="['infra:resource-ticket:approve']"
-                    type="link"
-                    size="small"
-                    @click="openFlowAction(record, 'approve')"
-                  >
-                    流程通过
-                  </Button>
-                  <Button
+        <a-radio-button v-for="tab in tabs" :key="tab.key" :value="tab.key">
+          {{ tab.label }}
+        </a-radio-button>
+      </a-radio-group>
+
+      <Grid table-title="网络策略工单">
+        <template #toolbar-tools>
+          <TableAction
+            :actions="[
+              {
+                label: '策略申请',
+                type: 'primary',
+                icon: ACTION_ICON.ADD,
+                auth: ['infra:resource-ticket:create'],
+                onClick: openCreate,
+              },
+            ]"
+          />
+        </template>
+        <template #addresses="{ row }">
+          {{ row.fw_source_address || '-' }} → {{ row.fw_dest_address || '-' }}
+        </template>
+        <template #risk="{ row }">
+          <a-tag :color="row.risk_level === 'high' ? 'red' : 'default'">
+            {{ row.risk_level === 'high' ? '高危端口' : '正常' }}
+          </a-tag>
+        </template>
+        <template #status="{ row }">
+          <a-tag :color="statusMap[row.ticket_status || '']?.color || 'default'">
+            {{ statusMap[row.ticket_status || '']?.label || row.ticket_status }}
+          </a-tag>
+        </template>
+        <template #action="{ row }">
+          <a-space :size="4">
+            <template v-if="row.ticket_status === 'pending_approval'">
+              <template v-if="row.flowStatus === 'running' && todoFor(row)">
+                <a-button
+                  v-access:code="['infra:resource-ticket:approve']"
+                  type="link"
+                  size="small"
+                  @click="openFlowAction(row, 'approve')"
+                >
+                  流程通过
+                </a-button>
+                <a-button
+                  v-access:code="['infra:resource-ticket:approve']"
+                  type="link"
+                  size="small"
+                  danger
+                  @click="openFlowAction(row, 'reject')"
+                >
+                  流程拒绝
+                </a-button>
+              </template>
+              <a-tooltip
+                v-else-if="row.flowStatus === 'running'"
+                title="原生流程审批中，由步骤办理人处理（流程实例 / 我的待办）"
+              >
+                <a-tag color="blue">流程审批中</a-tag>
+              </a-tooltip>
+              <template v-else>
+                <a-button
+                  v-access:code="['infra:resource-ticket:approve']"
+                  type="link"
+                  size="small"
+                  @click="handleApprove(row, true)"
+                >
+                  审批通过
+                </a-button>
+                <a-popconfirm
+                  title="确认拒绝该策略申请?"
+                  @confirm="handleApprove(row, false)"
+                >
+                  <a-button
                     v-access:code="['infra:resource-ticket:approve']"
                     type="link"
                     size="small"
                     danger
-                    @click="openFlowAction(record, 'reject')"
                   >
-                    流程拒绝
-                  </Button>
-                </template>
-                <a-tooltip
-                  v-else-if="record.flowStatus === 'running'"
-                  title="原生流程审批中，由步骤办理人处理（流程实例 / 我的待办）"
-                >
-                  <Tag color="blue">流程审批中</Tag>
-                </a-tooltip>
-                <template v-else>
-                  <Button
-                    v-access:code="['infra:resource-ticket:approve']"
-                    type="link"
-                    size="small"
-                    @click="handleApprove(record, true)"
-                  >
-                    审批通过
-                  </Button>
-                  <Popconfirm title="确认拒绝该策略申请?" @confirm="handleApprove(record, false)">
-                    <Button
-                      v-access:code="['infra:resource-ticket:approve']"
-                      type="link"
-                      size="small"
-                      danger
-                    >
-                      拒绝
-                    </Button>
-                  </Popconfirm>
-                </template>
+                    拒绝
+                  </a-button>
+                </a-popconfirm>
               </template>
-              <Popconfirm
-                v-if="record.ticket_status === 'pending_delivery'"
-                title="确认已在防火墙设备下发该策略?"
-                @confirm="handleDeliver(record)"
+            </template>
+            <a-popconfirm
+              v-if="row.ticket_status === 'pending_delivery'"
+              title="确认已在防火墙设备下发该策略?"
+              @confirm="handleDeliver(row)"
+            >
+              <a-button
+                v-access:code="['infra:resource-ticket:deliver']"
+                type="link"
+                size="small"
               >
-                <Button
-                  v-access:code="['infra:resource-ticket:deliver']"
-                  type="link"
-                  size="small"
-                >
-                  确认下发
-                </Button>
-              </Popconfirm>
-            </Space>
-          </template>
+                确认下发
+              </a-button>
+            </a-popconfirm>
+          </a-space>
         </template>
-      </Table>
+      </Grid>
 
       <!-- 流程审批弹窗（本页直审） -->
       <FlowActionModal

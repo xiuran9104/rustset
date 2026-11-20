@@ -3,98 +3,139 @@
  * 终端设备台账（资产中心）：办公网IP申报交付后由流程 register_terminal
  * 动作自动入账（MAC/人员/分配IP），页面只读 + 搜索 + 状态筛选。
  */
-import { onActivated, onMounted, reactive, ref } from 'vue';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+
+import { onActivated, reactive, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 
 import { message } from 'ant-design-vue';
 
-import { requestClient } from '#/api/request';
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { startFlowInstance } from '#/api/asset-ops/flow';
+import { requestClient } from '#/api/request';
 import { resolveFlowDefinitionByName } from '../composables/useFlowTicket';
-import { useLocalTableSearch } from '../composables/useLocalTableSearch';
 
 interface Terminal {
-  id: number;
-  mac_address: string;
-  hostname?: string;
-  device_type?: string;
-  ip_address?: string;
-  network_zone?: string;
-  access_period?: string;
-  applicant_name?: string;
+  accessPeriod?: string;
+  applicantName?: string;
+  createTime?: string;
   department?: string;
-  employee_id?: string;
+  deviceType?: string;
+  employeeId?: string;
+  hostname?: string;
+  id: number;
+  ipAddress?: string;
+  macAddress: string;
+  networkZone?: string;
   phone?: string;
   reason?: string;
   status: string;
-  create_time?: string;
 }
 
-const data = ref<Terminal[]>([]);
-const loading = ref(false);
 const activeTab = ref('active');
-const { filteredRows, searchText } = useLocalTableSearch(data as any, [
-  'macAddress',
-  'hostname',
-  'ipAddress',
-  'applicantName',
-  'department',
-]);
-
 const tabs = [
   { key: 'active', label: '在用' },
   { key: 'retired', label: '已退役' },
   { key: 'all', label: '全部' },
 ];
 
-async function fetchData() {
-  loading.value = true;
-  try {
-    const page = await requestClient.get('/infra/terminal/page', {
-      params: { pageNo: 1, pageSize: 200 },
-    });
-    data.value = ((page as any)?.list ?? []) as Terminal[];
-  } catch {
-    message.error('加载失败');
-  } finally {
-    loading.value = false;
-  }
+// terminal/page 为分页接口但无服务端过滤参数：沿用 pageSize 上限 200 拉取
+// 后本地过滤（状态 + 关键字）+ 切片分页，行为与迁移前一致。
+async function queryTerminals(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, any>,
+) {
+  const result = await requestClient.get('/infra/terminal/page', {
+    params: { pageNo: 1, pageSize: 200 },
+  });
+  const all = ((result as any)?.list ?? []) as Terminal[];
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const filtered = all.filter((row) => {
+    if (activeTab.value !== 'all' && row.status !== activeTab.value) {
+      return false;
+    }
+    if (!keyword) return true;
+    return [
+      row.macAddress,
+      row.hostname,
+      row.ipAddress,
+      row.applicantName,
+      row.department,
+    ]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(keyword));
+  });
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: filtered.slice(start, start + page.pageSize),
+    total: filtered.length,
+  };
 }
 
-function currentRows() {
-  if (activeTab.value === 'all') return filteredRows.value;
-  return filteredRows.value.filter((row: any) => row.status === activeTab.value);
-}
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: {
+          allowClear: true,
+          placeholder: '搜索 MAC、主机名、IP、使用人或部门',
+        },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { field: 'macAddress', title: 'MAC 地址', width: 170, slots: { default: 'mac' } },
+      { field: 'hostname', title: '主机名', width: 130 },
+      { field: 'deviceType', title: '设备类型', width: 90 },
+      { field: 'ipAddress', title: '分配 IP', width: 120 },
+      { field: 'networkZone', title: '接入区域', width: 90 },
+      { field: 'accessPeriod', title: '使用期限', width: 90 },
+      { field: 'applicantName', title: '使用人', width: 90 },
+      { field: 'department', title: '部门', width: 110 },
+      { field: 'employeeId', title: '工号', width: 90 },
+      { field: 'status', title: '状态', width: 85, slots: { default: 'status' } },
+      { field: 'createTime', title: '入账时间', width: 170, slots: { default: 'createTime' } },
+      { field: 'reason', title: '用途', minWidth: 140 },
+      {
+        field: 'action',
+        title: '操作',
+        width: 200,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: { ajax: { query: queryTerminals } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<Terminal>,
+  gridEvents: {},
+});
 
-const columns = [
-  { title: 'MAC 地址', dataIndex: 'macAddress', key: 'macAddress', width: 170 },
-  { title: '主机名', dataIndex: 'hostname', key: 'hostname', width: 130 },
-  { title: '设备类型', dataIndex: 'deviceType', key: 'device_type', width: 90 },
-  { title: '分配 IP', dataIndex: 'ipAddress', key: 'ipAddress', width: 120 },
-  { title: '接入区域', dataIndex: 'networkZone', key: 'network_zone', width: 90 },
-  { title: '使用期限', dataIndex: 'accessPeriod', key: 'access_period', width: 90 },
-  { title: '使用人', dataIndex: 'applicantName', key: 'applicantName', width: 90 },
-  { title: '部门', dataIndex: 'department', key: 'department', width: 110 },
-  { title: '工号', dataIndex: 'employeeId', key: 'employee_id', width: 90 },
-  { title: '状态', key: 'status', width: 85 },
-  { title: '入账时间', dataIndex: 'createTime', key: 'create_time', width: 170 },
-  { title: '用途', dataIndex: 'reason', key: 'reason' },
-  { title: '操作', key: 'actions', width: 200, fixed: 'right' },
-];
+onActivated(() => {
+  gridApi.query();
+});
 
 /* ---------- 申请变更（台账只读，退役/信息变更走「终端变更申请流程」） ---------- */
 const changeVisible = ref(false);
 const changeSubmitting = ref(false);
 const changeTarget = ref<any>(null);
 const changeForm = reactive({
-  operation: 'retire' as 'retire' | 'update',
+  newAccessPeriod: '',
   newApplicantName: '',
   newDepartment: '',
   newIpAddress: '',
-  newAccessPeriod: '',
-  supervisorUsername: '',
+  operation: 'retire' as 'retire' | 'update',
   reason: '',
+  supervisorUsername: '',
 });
 
 function openChange(record: any) {
@@ -148,16 +189,16 @@ async function submitChange() {
 /* ---------- 编辑（低风险字段直改）/ 删除（误入账清理） ---------- */
 const editVisible = ref(false);
 const editForm = reactive({
-  id: 0,
-  hostname: '',
-  deviceType: '',
-  ipAddress: '',
+  accessPeriod: '',
   applicantName: '',
   department: '',
+  deviceType: '',
   employeeId: '',
-  phone: '',
+  hostname: '',
+  id: 0,
+  ipAddress: '',
   networkZone: '',
-  accessPeriod: '',
+  phone: '',
   reason: '',
 });
 
@@ -186,7 +227,7 @@ async function submitEdit() {
     });
     message.success('终端信息已更新');
     editVisible.value = false;
-    fetchData();
+    gridApi.query();
   } catch (error: any) {
     message.error(error?.message ?? '更新失败');
   }
@@ -198,213 +239,192 @@ async function handleDelete(record: any) {
       params: { id: record.id },
     });
     message.success('已删除');
-    fetchData();
+    gridApi.query();
   } catch (error: any) {
     message.error(error?.message ?? '删除失败');
   }
 }
-
-onMounted(fetchData);
-onActivated(fetchData);
 </script>
 
 <template>
   <Page auto-content-height>
-    <div style="padding: 16px">
-      <a-page-header
-        title="终端设备"
-        sub-title="办公网 IP 申报交付后自动入账（MAC / 人员 / 分配 IP）"
-        style="margin-bottom: 12px; padding: 0"
-      />
-      <a-space :size="24" style="margin-bottom: 16px">
-        <a-input-search
-          v-model:value="searchText"
-          allow-clear
-          placeholder="搜索 MAC、主机名、IP、使用人或部门"
-          style="width: 300px"
+    <a-page-header
+      title="终端设备"
+      sub-title="办公网 IP 申报交付后自动入账（MAC / 人员 / 分配 IP）"
+      style="margin-bottom: 12px; padding: 0"
+    />
+    <a-radio-group
+      v-model:value="activeTab"
+      button-style="solid"
+      style="margin-bottom: 8px"
+      @change="gridApi.query()"
+    >
+      <a-radio-button v-for="tab in tabs" :key="tab.key" :value="tab.key">
+        {{ tab.label }}
+      </a-radio-button>
+    </a-radio-group>
+    <Grid table-title="终端台账">
+      <template #mac="{ row }">
+        <a-typography-text copyable style="font-family: monospace">
+          {{ row.macAddress }}
+        </a-typography-text>
+      </template>
+      <template #createTime="{ row }">
+        {{ String(row.createTime ?? '').slice(0, 19) }}
+      </template>
+      <template #status="{ row }">
+        <a-tag :color="row.status === 'active' ? 'green' : 'default'">
+          {{ row.status === 'active' ? '在用' : '已退役' }}
+        </a-tag>
+      </template>
+      <template #action="{ row }">
+        <TableAction
+          :actions="[
+            {
+              label: '工单',
+              type: 'link',
+              icon: ACTION_ICON.VIEW,
+              auth: ['infra:flow-instance:start'],
+              disabled: row.status !== 'active',
+              onClick: openChange.bind(null, row),
+            },
+            {
+              label: '编辑',
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['infra:terminal:update'],
+              onClick: openEdit.bind(null, row),
+            },
+            {
+              label: '删除',
+              type: 'link',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['infra:terminal:delete'],
+              popConfirm: {
+                title: '确认删除该终端记录？（误入账清理；退役请走工单）',
+                confirm: handleDelete.bind(null, row),
+              },
+            },
+          ]"
         />
-        <a-button @click="fetchData">刷新</a-button>
-        <a-radio-group v-model:value="activeTab" button-style="solid">
-          <a-radio-button v-for="tab in tabs" :key="tab.key" :value="tab.key">
-            {{ tab.label }}
-          </a-radio-button>
-        </a-radio-group>
-      </a-space>
-      <a-table
-        :columns="columns"
-        :data-source="currentRows()"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :pagination="{ pageSize: 15 }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'mac_address'">
-            <a-typography-text copyable style="font-family: monospace">
-              {{ record.macAddress }}
-            </a-typography-text>
-          </template>
-          <template v-else-if="column.key === 'status'">
-            <a-tag :color="record.status === 'active' ? 'green' : 'default'">
-              {{ record.status === 'active' ? '在用' : '已退役' }}
-            </a-tag>
-          </template>
-          <template v-else-if="column.key === 'create_time'">
-            {{ String(record.createTime ?? '').slice(0, 19) }}
-          </template>
-          <template v-else-if="column.key === 'actions'">
-            <a-space :size="8">
-              <a-button
-                v-access:code="['infra:flow-instance:start']"
-                size="small"
-                :disabled="record.status !== 'active'"
-                @click="openChange(record)"
-              >
-                工单
-              </a-button>
-              <a-button
-                v-access:code="['infra:terminal:update']"
-                size="small"
-                @click="openEdit(record)"
-              >
-                编辑
-              </a-button>
-              <a-popconfirm
-                title="确认删除该终端记录？（误入账清理；退役请走工单）"
-                @confirm="handleDelete(record)"
-              >
-                <a-button
-                  v-access:code="['infra:terminal:delete']"
-                  danger
-                  size="small"
-                >
-                  删除
-                </a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
-        </template>
-      </a-table>
+      </template>
+    </Grid>
 
-      <!-- 申请变更（退役 / 信息更新，走终端变更申请流程） -->
-      <a-modal
-        v-model:open="changeVisible"
-        title="终端变更申请"
-        :confirm-loading="changeSubmitting"
-        width="640px"
-        @ok="submitChange"
-      >
-        <div class="mb-3 text-xs text-gray-400">
-          目标终端：{{ changeTarget?.macAddress }}（{{ changeTarget?.hostname || '-' }}，
-          当前使用人 {{ changeTarget?.applicantName || '-' }}）；申请人为当前登录人（部门自动带出），提交后由部门主管审批，通过后自动更新台账。
-        </div>
-        <a-form layout="vertical">
-          <a-row :gutter="16">
+    <!-- 申请变更（退役 / 信息更新，走终端变更申请流程） -->
+    <a-modal
+      v-model:open="changeVisible"
+      title="终端变更申请"
+      :confirm-loading="changeSubmitting"
+      width="640px"
+      @ok="submitChange"
+    >
+      <div class="mb-3 text-xs text-gray-400">
+        目标终端：{{ changeTarget?.macAddress }}（{{ changeTarget?.hostname || '-' }}，
+        当前使用人 {{ changeTarget?.applicantName || '-' }}）；申请人为当前登录人（部门自动带出），提交后由部门主管审批，通过后自动更新台账。
+      </div>
+      <a-form layout="vertical">
+        <a-row :gutter="16">
+          <a-col :span="8">
+            <a-form-item label="变更类型" required>
+              <a-select v-model:value="changeForm.operation">
+                <a-select-option value="retire">退役（停用）</a-select-option>
+                <a-select-option value="update">信息更新（换人/换IP等）</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="8">
+            <a-form-item label="部门主管账号" required>
+              <a-input v-model:value="changeForm.supervisorUsername" />
+            </a-form-item>
+          </a-col>
+          <template v-if="changeForm.operation === 'update'">
             <a-col :span="8">
-              <a-form-item label="变更类型" required>
-                <a-select v-model:value="changeForm.operation">
-                  <a-select-option value="retire">退役（停用）</a-select-option>
-                  <a-select-option value="update">信息更新（换人/换IP等）</a-select-option>
-                </a-select>
+              <a-form-item label="新使用人">
+                <a-input v-model:value="changeForm.newApplicantName" placeholder="留空不变" />
               </a-form-item>
             </a-col>
             <a-col :span="8">
-              <a-form-item label="部门主管账号" required>
-                <a-input v-model:value="changeForm.supervisorUsername" />
+              <a-form-item label="新部门">
+                <a-input v-model:value="changeForm.newDepartment" placeholder="留空不变" />
               </a-form-item>
             </a-col>
-            <template v-if="changeForm.operation === 'update'">
-              <a-col :span="8">
-                <a-form-item label="新使用人">
-                  <a-input v-model:value="changeForm.newApplicantName" placeholder="留空不变" />
-                </a-form-item>
-              </a-col>
-              <a-col :span="8">
-                <a-form-item label="新部门">
-                  <a-input v-model:value="changeForm.newDepartment" placeholder="留空不变" />
-                </a-form-item>
-              </a-col>
-              <a-col :span="8">
-                <a-form-item label="新 IP">
-                  <a-input v-model:value="changeForm.newIpAddress" placeholder="留空不变" />
-                </a-form-item>
-              </a-col>
-              <a-col :span="8">
-                <a-form-item label="新使用期限">
-                  <a-input v-model:value="changeForm.newAccessPeriod" placeholder="留空不变" />
-                </a-form-item>
-              </a-col>
-            </template>
-            <a-col :span="24">
-              <a-form-item label="变更原因">
-                <a-textarea v-model:value="changeForm.reason" :rows="2" />
+            <a-col :span="8">
+              <a-form-item label="新 IP">
+                <a-input v-model:value="changeForm.newIpAddress" placeholder="留空不变" />
               </a-form-item>
             </a-col>
-          </a-row>
-        </a-form>
-      </a-modal>
+            <a-col :span="8">
+              <a-form-item label="新使用期限">
+                <a-input v-model:value="changeForm.newAccessPeriod" placeholder="留空不变" />
+              </a-form-item>
+            </a-col>
+          </template>
+          <a-col :span="24">
+            <a-form-item label="变更原因">
+              <a-textarea v-model:value="changeForm.reason" :rows="2" />
+            </a-form-item>
+          </a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
 
-      <!-- 编辑（低风险字段直改；MAC 只读） -->
-      <a-modal
-        v-model:open="editVisible"
-        title="编辑终端信息"
-        @ok="submitEdit"
-      >
-        <a-form layout="vertical">
-          <a-row :gutter="16">
-            <a-col :span="12">
-              <a-form-item label="主机名">
-                <a-input v-model:value="editForm.hostname" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="设备类型">
-                <a-input v-model:value="editForm.deviceType" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="分配 IP">
-                <a-input v-model:value="editForm.ipAddress" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="接入区域">
-                <a-input v-model:value="editForm.networkZone" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="使用人">
-                <a-input v-model:value="editForm.applicantName" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="部门">
-                <a-input v-model:value="editForm.department" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="工号">
-                <a-input v-model:value="editForm.employeeId" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="联系电话">
-                <a-input v-model:value="editForm.phone" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="使用期限">
-                <a-input v-model:value="editForm.accessPeriod" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="24">
-              <a-form-item label="用途说明">
-                <a-textarea v-model:value="editForm.reason" :rows="2" />
-              </a-form-item>
-            </a-col>
-          </a-row>
-        </a-form>
-      </a-modal>
-    </div>
+    <!-- 编辑（低风险字段直改；MAC 只读） -->
+    <a-modal v-model:open="editVisible" title="编辑终端信息" @ok="submitEdit">
+      <a-form layout="vertical">
+        <a-row :gutter="16">
+          <a-col :span="12">
+            <a-form-item label="主机名">
+              <a-input v-model:value="editForm.hostname" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="设备类型">
+              <a-input v-model:value="editForm.deviceType" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="分配 IP">
+              <a-input v-model:value="editForm.ipAddress" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="接入区域">
+              <a-input v-model:value="editForm.networkZone" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="使用人">
+              <a-input v-model:value="editForm.applicantName" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="部门">
+              <a-input v-model:value="editForm.department" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="工号">
+              <a-input v-model:value="editForm.employeeId" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="联系电话">
+              <a-input v-model:value="editForm.phone" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="使用期限">
+              <a-input v-model:value="editForm.accessPeriod" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="24">
+            <a-form-item label="用途说明">
+              <a-textarea v-model:value="editForm.reason" :rows="2" />
+            </a-form-item>
+          </a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
   </Page>
 </template>

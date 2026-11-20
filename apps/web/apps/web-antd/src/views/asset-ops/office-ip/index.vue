@@ -15,10 +15,12 @@ import { Page } from '@vben/common-ui';
 
 import { message } from 'ant-design-vue';
 
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+
 import { getFlowInstance, getFlowInstancePage } from '#/api/asset-ops/flow';
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import FlowActionModal from '../components/FlowActionModal.vue';
 import { useFlowTicket } from '../composables/useFlowTicket';
-import { useLocalTableSearch } from '../composables/useLocalTableSearch';
 import OfficeIpForm from './office-ip-form.vue';
 
 const FLOW_NAME = '办公网IP申报流程';
@@ -33,7 +35,6 @@ const STATUS_MAP: Record<string, { color: string; label: string }> = {
 };
 
 const instances = ref<any[]>([]);
-const loading = ref(false);
 const activeTab = ref('all');
 
 const applyVisible = ref(false);
@@ -55,7 +56,7 @@ const {
     t.type === 'approval' && String(t.title ?? '').includes('办公网IP申报'),
   getInstanceId: (row) => row.id,
   getRowTitle: (row) => row.title ?? '',
-  onChanged: load,
+  onChanged: () => gridApi.query(),
   manualActions: {
     assign: {
       label: '完成配置',
@@ -89,9 +90,7 @@ function todoRow(t: any) {
 }
 
 async function load() {
-  loading.value = true;
-  try {
-    const [page] = await Promise.all([
+  const [page] = await Promise.all([
       getFlowInstancePage({ pageNo: 1, pageSize: 100 }),
       // 待办独立拉取（内部 catch，失败不阻塞列表）
       loadFlowTodos(),
@@ -106,9 +105,6 @@ async function load() {
       deviceType: i.payload?.deviceType ?? '',
       hostname: i.payload?.hostname ?? '',
     })).filter((i: any) => i.definitionName === FLOW_NAME);
-  } finally {
-    loading.value = false;
-  }
 }
 
 const tabs = computed(() => [
@@ -157,23 +153,72 @@ const tabRows = computed(() => {
   }
 });
 
-const { filteredRows: searchedRows, searchText } = useLocalTableSearch(
-  tabRows,
-  ['title', 'applicant', 'department', 'macAddress', 'status'],
-);
+/* ---------- 表格（数据 = 页签行 + 本地关键字过滤 + 切片分页） ---------- */
+async function queryRows(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, any>,
+) {
+  // 每次查询都重拉数据（实例 + 待办），工具栏刷新/搜索/页签切换同源。
+  await load();
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const rows = tabRows.value.filter((row: any) =>
+    keyword
+      ? [row.title, row.applicant, row.department, row.macAddress, row.status]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(keyword))
+      : true,
+  );
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: rows.slice(start, start + page.pageSize),
+    total: rows.length,
+  };
+}
 
-const columns = [
-  { title: '申报', dataIndex: 'title', key: 'title' },
-  { title: '申报人', key: 'applicant', width: 90 },
-  { title: '部门', key: 'department', width: 110 },
-  { title: '设备 MAC', dataIndex: 'macAddress', key: 'macAddress', width: 160 },
-  { title: '申请 IP', dataIndex: 'requestedIp', key: 'requestedIp', width: 110 },
-  { title: '接入区域', dataIndex: 'networkZone', key: 'networkZone', width: 90 },
-  { title: '当前步骤', key: 'step', width: 130 },
-  { title: '状态', key: 'status', width: 85 },
-  { title: '发起时间', dataIndex: 'start_time', key: 'start_time', width: 165 },
-  { title: '操作', key: 'actions', width: 200, fixed: 'right' },
-];
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: {
+          allowClear: true,
+          placeholder: '搜索申报、申请人、部门或 MAC',
+        },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { field: 'title', title: '申报', minWidth: 180 },
+      { field: 'applicant', title: '申报人', width: 100, slots: { default: 'applicant' } },
+      { field: 'department', title: '部门', width: 110 },
+      { field: 'macAddress', title: '设备 MAC', width: 160, slots: { default: 'mac' } },
+      { field: 'requestedIp', title: '申请 IP', width: 110 },
+      { field: 'networkZone', title: '接入区域', width: 90 },
+      { field: 'currentStepName', title: '当前步骤', width: 130, slots: { default: 'step' } },
+      { field: 'status', title: '状态', width: 85, slots: { default: 'status' } },
+      { field: 'start_time', title: '发起时间', width: 165, slots: { default: 'startTime' } },
+      {
+        field: 'action',
+        title: '操作',
+        width: 200,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: { ajax: { query: queryRows } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<any>,
+  gridEvents: {},
+});
+
 
 /* ---------- 详情弹窗（步骤条 + 字段 + 时间线，同资源工单审批详情） ---------- */
 const detailVisible = ref(false);
@@ -207,8 +252,8 @@ const stepIndex = computed(() => {
   }
 });
 
-onMounted(load);
-onActivated(load);
+onMounted(() => gridApi.query());
+onActivated(() => gridApi.query());
 </script>
 
 <template>
@@ -219,24 +264,7 @@ onActivated(load);
         sub-title="终端入网登记 · 审批 → 配置（分配IP）→ 交付（开通确认）"
         style="margin-bottom: 12px; padding: 0"
       />
-      <a-space :size="24" style="margin-bottom: 16px">
-        <a-button
-          v-access:code="['infra:flow-instance:start']"
-          type="primary"
-          @click="applyVisible = true"
-        >
-          发起申报
-        </a-button>
-        <a-input-search
-          v-model:value="searchText"
-          allow-clear
-          placeholder="搜索申报、申请人、部门或 MAC"
-          style="width: 280px"
-        />
-        <a-button @click="load">刷新</a-button>
-      </a-space>
-
-      <a-tabs v-model:active-key="activeTab">
+      <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
         <a-tab-pane v-for="tab in tabs" :key="tab.key">
           <template #tab>
             {{ tab.label }}
@@ -249,76 +277,75 @@ onActivated(load);
         </a-tab-pane>
       </a-tabs>
 
-      <a-table
-        :columns="columns"
-        :data-source="searchedRows"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :pagination="{ pageSize: 15 }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'applicant'">
-            {{ record.applicant || record.starter || '-' }}
-          </template>
-          <template v-else-if="column.key === 'department'">
-            {{ record.department || '-' }}
-          </template>
-          <template v-else-if="column.key === 'macAddress'">
-            <a-typography-text :copyable="!!record.macAddress" style="font-family: monospace">
-              {{ record.macAddress || '-' }}
-            </a-typography-text>
-          </template>
-          <template v-else-if="column.key === 'step'">
-            <a-tag v-if="record.currentStepName" color="processing">
-              {{ record.currentStepName }}
-            </a-tag>
-            <span v-else>-</span>
-          </template>
-          <template v-else-if="column.key === 'status'">
-            <a-tag :color="STATUS_MAP[record.status]?.color || 'default'">
-              {{ STATUS_MAP[record.status]?.label || record.status }}
-            </a-tag>
-          </template>
-          <template v-else-if="column.key === 'actions'">
-            <a-space :size="12" wrap>
-              <a-button size="small" @click="openDetail(record)">详情</a-button>
-              <template v-if="activeTab === 'approval'">
-                <a-button
-                  danger
-                  size="small"
-                  @click="openFlowAction(record, 'reject')"
-                >
-                  拒绝
-                </a-button>
-                <a-button
-                  size="small"
-                  type="primary"
-                  @click="openFlowAction(record, 'approve')"
-                >
-                  通过
-                </a-button>
-              </template>
-              <a-button
-                v-else-if="activeTab === 'assign'"
-                size="small"
-                type="primary"
-                @click="openFlowAction(record, 'assign')"
-              >
-                完成配置
-              </a-button>
-              <a-button
-                v-else-if="activeTab === 'deliver'"
-                size="small"
-                type="primary"
-                @click="openFlowAction(record, 'deliver')"
-              >
-                确认开通
-              </a-button>
-            </a-space>
-          </template>
+      <Grid table-title="办公网 IP 申报">
+        <template #toolbar-tools>
+          <TableAction
+            :actions="[
+              {
+                label: '发起申报',
+                type: 'primary',
+                icon: ACTION_ICON.ADD,
+                auth: ['infra:flow-instance:start'],
+                onClick: () => (applyVisible = true),
+              },
+            ]"
+          />
         </template>
-      </a-table>
+        <template #applicant="{ row }">
+          {{ row.applicant || row.starter || '-' }}
+        </template>
+        <template #mac="{ row }">
+          <a-typography-text
+            :copyable="!!row.macAddress"
+            style="font-family: monospace"
+          >
+            {{ row.macAddress || '-' }}
+          </a-typography-text>
+        </template>
+        <template #step="{ row }">
+          <a-tag v-if="row.currentStepName" color="processing">
+            {{ row.currentStepName }}
+          </a-tag>
+          <span v-else>-</span>
+        </template>
+        <template #status="{ row }">
+          <a-tag :color="STATUS_MAP[row.status]?.color || 'default'">
+            {{ STATUS_MAP[row.status]?.label || row.status }}
+          </a-tag>
+        </template>
+        <template #startTime="{ row }">
+          {{ String(row.start_time ?? '').slice(0, 19) }}
+        </template>
+        <template #action="{ row }">
+          <a-space :size="4" wrap>
+            <a-button size="small" @click="openDetail(row)">详情</a-button>
+            <template v-if="activeTab === 'approval'">
+              <a-button danger size="small" @click="openFlowAction(row, 'reject')">
+                拒绝
+              </a-button>
+              <a-button size="small" type="primary" @click="openFlowAction(row, 'approve')">
+                通过
+              </a-button>
+            </template>
+            <a-button
+              v-else-if="activeTab === 'assign'"
+              size="small"
+              type="primary"
+              @click="openFlowAction(row, 'assign')"
+            >
+              完成配置
+            </a-button>
+            <a-button
+              v-else-if="activeTab === 'deliver'"
+              size="small"
+              type="primary"
+              @click="openFlowAction(row, 'deliver')"
+            >
+              确认开通
+            </a-button>
+          </a-space>
+        </template>
+      </Grid>
 
       <!-- 发起申报 -->
       <a-modal
@@ -327,7 +354,7 @@ onActivated(load);
         :footer="null"
         width="760px"
       >
-        <OfficeIpForm @submitted="applyVisible = false; load()" />
+        <OfficeIpForm @submitted="applyVisible = false; gridApi.query()" />
       </a-modal>
 
       <!-- 操作弹窗（审批 / 配置 / 交付） -->

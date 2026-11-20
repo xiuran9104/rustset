@@ -16,14 +16,15 @@ import { getSecurityProductList } from '#/api/scan/security-product';
 import { createBusinessApplication, getBusinessApplicationList } from '#/api/scan/business-application';
 import { useUserStore } from '@vben/stores';
 import { getCloudProviderConfigList } from '#/api/scan/cloud-provider-config';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import FlowActionModal from '../components/FlowActionModal.vue';
 import { resolveFlowDefinitionByName, useFlowTicket } from '../composables/useFlowTicket';
-import { useLocalTableSearch } from '../composables/useLocalTableSearch';
 
 interface Ticket { id?:number; ticket_type:string; risk_level:string; target_resource_id?:number; target_config?:string; maintenance_window?:string; allow_interruption?:boolean; backup_confirmed?:boolean; rollback_plan?:string; retention_until?:string; expire_at?:string; expiry_remind_stage?:number; approval_stage:number; approval_total:number; current_approval_role?:string; ecs_name:string; resource_type:string; ticket_status:string; customer_name?:string; cloud_region?:string; cpu_cores:number; memory_gb:number; created_at:string; approver?:string; approve_comment?:string; provisioner?:string; provision_details?:string; deliverer?:string; deliver_comment?:string; ecs_type?:string; ecs_os?:string; ip_address?:string; applicant_name?:string; cloud_platform_id?:number; machine_room_id?:number; resource_count?:number; system_disk?:string; system_disk_size_gb?:number; data_disk?:string; security_products?:string; remarks?:string; flowInstanceId?:number; flowStatus?:string; }
 
-const data=ref<Ticket[]>([]); const loading=ref(false); const activeTab=ref('all');
-const { filteredRows: searchedTickets, searchText } = useLocalTableSearch(data, ['ecs_name', 'applicant_name', 'customer_name', 'cloud_region', 'ticket_status']);
+const data=ref<Ticket[]>([]); const activeTab=ref('all');
 const detailVisible=ref(false); const detailTicket=ref<Ticket|null>(null); const createVisible=ref(false);
 const approvalHistory=ref<any[]>([]);
 const provisionVisible=ref(false); const provisionTicketRecord=ref<Ticket|null>(null); const provisioning=ref(false);
@@ -86,7 +87,7 @@ function openDeliver(ticket:Ticket){deliverTarget.value=ticket;deliverComment.va
 async function confirmDeliver(){
   await deliverTicket(deliverTarget.value!.id!,{comment:deliverComment.value,fileIds:deliverFiles.value.map(item=>item.id)});
   await advanceFlowManual(deliverTarget.value!.flowInstanceId,'工单页确认交付');
-  message.success('工单已交付');deliverVisible.value=false;fetchData();
+  message.success('工单已交付');deliverVisible.value=false;gridApi.query();
 }
 
 const statusMap:Record<string,{color:string;label:string}>={pending_approval:{color:'orange',label:'待审批'},approved:{color:'blue',label:'已批准'},rejected:{color:'red',label:'已拒绝'},pending_provision:{color:'cyan',label:'待配置'},provisioning:{color:'blue',label:'配置中'},pending_delivery:{color:'purple',label:'待交付'},delivered:{color:'green',label:'已交付'},expired:{color:'red',label:'已到期'},archived:{color:'default',label:'已归档'}};
@@ -96,8 +97,67 @@ const ticketTypeLabel:Record<string,string>={create:'新建资源',resize:'配�
 const isExistingResourceTicket=computed(()=>createForm.value.ticket_type!=='create');
 const isHighRiskTicket=computed(()=>['migration','stop','reclaim'].includes(createForm.value.ticket_type));
 const tabs=[{key:'all',label:'全部工单',statuses:[]},{key:'approval',label:'待我审批',statuses:['pending_approval']},{key:'provision',label:'待配置',statuses:['approved','pending_provision','provisioning']},{key:'delivery',label:'待交付',statuses:['pending_delivery']},{key:'completed',label:'已完成',statuses:['delivered','expired','archived','rejected']}];
-const filteredTickets=computed(()=>{const tab=tabs.find(item=>item.key===activeTab.value);return !tab?.statuses.length?searchedTickets.value:searchedTickets.value.filter(ticket=>tab.statuses.includes(ticket.ticket_status));});
-const columns=[{title:'工单名称',dataIndex:'ecs_name'},{title:'工单类型',key:'ticket_type'},{title:'申请人',dataIndex:'applicant_name'},{title:'资源类型',key:'resource_type'},{title:'状态',key:'ticket_status'},{title:'审批进度',key:'approval_progress'},{title:'云平台',key:'cloud_platform_id'},{title:'规格',key:'spec'},{title:'创建时间',dataIndex:'created_at'},{title:'操作',key:'actions',width:300}];
+const filteredTickets=computed(()=>{const tab=tabs.find(item=>item.key===activeTab.value);return !tab?.statuses.length?data.value:data.value.filter(ticket=>tab.statuses.includes(ticket.ticket_status));});
+
+/* ---------- 表格（数据 = 页签过滤 + 关键字过滤 + 本地切片分页） ---------- */
+async function queryTickets(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, any>,
+) {
+  // 每次查询重拉工单 + 参考数据 + 待办（fetchData 内含全部）。
+  await fetchData();
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const rows = filteredTickets.value.filter((ticket) =>
+    keyword
+      ? [ticket.ecs_name, ticket.applicant_name, ticket.customer_name, ticket.cloud_region, ticket.ticket_status]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(keyword))
+      : true,
+  );
+  const start = (page.currentPage - 1) * page.pageSize;
+  return { list: rows.slice(start, start + page.pageSize), total: rows.length };
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '搜索工单、申请人或区域' },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { field: 'ecs_name', title: '工单名称', minWidth: 180 },
+      { field: 'ticket_type', title: '工单类型', width: 100, slots: { default: 'ticketType' } },
+      { field: 'applicant_name', title: '申请人', width: 90 },
+      { field: 'resource_type', title: '资源类型', width: 90, slots: { default: 'resourceType' } },
+      { field: 'ticket_status', title: '状态', width: 90, slots: { default: 'status' } },
+      { field: 'approval_progress', title: '审批进度', width: 150, slots: { default: 'progress' } },
+      { field: 'cloud_platform_id', title: '云平台', width: 110, slots: { default: 'platform' } },
+      { field: 'spec', title: '规格', width: 120, slots: { default: 'spec' } },
+      { field: 'created_at', title: '创建时间', width: 165 },
+      {
+        field: 'action',
+        title: '操作',
+        width: 300,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: { ajax: { query: queryTickets } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<Ticket>,
+  gridEvents: {},
+});
 
 // ---- 原生流程操作（本页直审 + 操作推进流程）：状态机见 composables/useFlowTicket ----
 const {
@@ -108,10 +168,9 @@ const {
   openFlowAction,
   submitFlowAction,
   todoFor,
-} = useFlowTicket<Ticket>({ onChanged: fetchData });
+} = useFlowTicket<Ticket>({ onChanged: () => gridApi.query() });
 
 async function fetchData(){
-  loading.value=true;
   try{
     const rows=await Promise.all([
       getResourceTicketList(),
@@ -138,12 +197,11 @@ async function fetchData(){
     ];
     applications.value=rows[8] as any;
   }catch{message.error('加载失败');}
-  finally{loading.value=false;}
 }
 const route = useRoute();
 const router = useRouter();
 onMounted(async () => {
-  await fetchData();
+  await fetchData();  // 闭环入口判断需要参考数据，先拉一次；表格由 grid 首查驱动
   // 闭环入口：从云资源/物理资源台账跳转过来时预填目标资源并打开创建弹窗。
   const resourceId = Number(route.query.resource);
   if (resourceId) {
@@ -158,7 +216,7 @@ onMounted(async () => {
   }
 });
 // keep-alive 标签页切回时刷新，资源区/云平台/机房等参照数据增改后不会过期
-onActivated(fetchData);
+onActivated(()=>gridApi.query());
 async function openCreate(){await fetchData();createForm.value=defaultForm();createVisible.value=true;}
 async function showDetail(ticket:Ticket){detailTicket.value=ticket;approvalHistory.value=ticket.id?await getTicketApprovalHistory(ticket.id):[];detailAttachments.value=ticket.id?await getTicketAttachments(ticket.id):[];detailVisible.value=true;}
 function handlePlatformChange(platformId:number){const platform=platforms.value.find(item=>item.id===platformId);const zone=zones.value.find(item=>item.id===platform?.zone_id);createForm.value.provider_id=zone?.provider_id;createForm.value.zone_name=zone?.zone_name||'';createForm.value.cloud_platform_name=platform?.platform_name||'';createForm.value.cloud_region=zone?.zone_name||platform?.platform_name||'';createForm.value.machine_room_id=undefined;}
@@ -223,9 +281,9 @@ async function handleCreate(){
   message.success('申请已提交流程审批（我的待办/流程实例处理）');
   createVisible.value=false;contractFiles.value=[];
   if(route.query.resource){router.replace({query:{}});}
-  fetchData();
+  gridApi.query();
 }
-async function handleApprove(ticket:Ticket){const result:any=await approveTicket(ticket.id!,{approved:true,comment:'审批通过'});message.success(result?.message||'本级审批完成');fetchData();}async function handleReject(ticket:Ticket){await approveTicket(ticket.id!,{approved:false,comment:'审批拒绝'});message.success('已拒绝');fetchData();}
+async function handleApprove(ticket:Ticket){const result:any=await approveTicket(ticket.id!,{approved:true,comment:'审批通过'});message.success(result?.message||'本级审批完成');gridApi.query();}async function handleReject(ticket:Ticket){await approveTicket(ticket.id!,{approved:false,comment:'审批拒绝'});message.success('已拒绝');gridApi.query();}
 
 function openProvision(ticket:Ticket){
   provisionTicketRecord.value=ticket;
@@ -238,45 +296,55 @@ function openProvision(ticket:Ticket){
 async function handleProvision(){const record=provisionTicketRecord.value;if(!record?.id){return;}const form=provisionForm.value;const availableConfigs=providerConfigs.value.filter(item=>item.platform_id===record.cloud_platform_id&&['active','enabled'].includes(item.status));const manualMode=!form.config_id;// 无云凭据：人工登记模式（后端不跑 Tofu，记录配置并推进待交付）
   if(availableConfigs.length===0&&!form.details.trim()){message.warning('无可用云凭据，人工登记模式必须填写配置说明');return;}
   if(!manualMode&&(!form.image_id.trim()||!form.flavor.trim()||!form.availability_zone.trim()||!form.subnet_id.trim()||!form.security_groups.length)){message.warning('请填写镜像、规格、可用区、子网和安全组');return;}
-  const config=providerConfigs.value.find(item=>item.id===form.config_id);if(['tencent','tencentcloud'].includes(config?.provider)&&!form.vpc_id.trim()){message.warning('腾讯云开通需要 VPC ID');return;}provisioning.value=true;try{await provisionTicket(record.id,form);await advanceFlowManual(record.flowInstanceId,'配置登记完成（工单页）');message.success(manualMode?'配置已人工登记，工单进入待交付':'云资源开通完成，工单进入待交付');provisionVisible.value=false;await fetchData();}catch{message.error('开通失败，请查看工单执行日志');}finally{provisioning.value=false;}}
+  const config=providerConfigs.value.find(item=>item.id===form.config_id);if(['tencent','tencentcloud'].includes(config?.provider)&&!form.vpc_id.trim()){message.warning('腾讯云开通需要 VPC ID');return;}provisioning.value=true;try{await provisionTicket(record.id,form);await advanceFlowManual(record.flowInstanceId,'配置登记完成（工单页）');message.success(manualMode?'配置已人工登记，工单进入待交付':'云资源开通完成，工单进入待交付');provisionVisible.value=false;gridApi.query();}catch{message.error('开通失败，请查看工单执行日志');}finally{provisioning.value=false;}}
 </script>
 
 <template>
   <Page auto-content-height>
     <div style="padding:16px">
       <a-page-header title="资源工单审批" sub-title="资源申请、审批、配置和交付" style="margin-bottom:16px;padding:0" />
-      <a-space :size="24" style="margin-bottom:20px"><a-button v-access:code="['infra:resource-ticket:create']" type="primary" @click="openCreate">创建资源工单</a-button><a-input-search v-model:value="searchText" allow-clear placeholder="搜索工单、申请人或区域" style="width:280px" /><a-button @click="fetchData">刷新</a-button></a-space>
-      <a-tabs v-model:active-key="activeTab">
+      <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
         <a-tab-pane v-for="tab in tabs" :key="tab.key"><template #tab>{{ tab.label }} <a-badge :count="tab.statuses.length ? data.filter(ticket=>tab.statuses.includes(ticket.ticket_status)).length : data.length" :number-style="{backgroundColor:'#8c8c8c'}" /></template></a-tab-pane>
       </a-tabs>
-      <a-table :columns="columns" :data-source="filteredTickets" :loading="loading" row-key="id" size="middle" :pagination="{pageSize:15}">
-        <template #bodyCell="{column,record}">
-          <template v-if="column.key==='ticket_type'"><a-tag :color="record.risk_level==='critical'?'red':record.risk_level==='high'?'orange':'blue'">{{ ticketTypeLabel[record.ticket_type]||record.ticket_type }}</a-tag></template>
-          <template v-else-if="column.key==='resource_type'"><a-tag>{{ typeLabel[record.resource_type]||record.resource_type }}</a-tag></template>
-          <template v-else-if="column.key==='ticket_status'"><a-tag :color="statusMap[record.ticket_status]?.color">{{ statusMap[record.ticket_status]?.label||record.ticket_status }}</a-tag></template>
-          <template v-else-if="column.key==='approval_progress'">{{ record.ticket_status==='pending_approval'?`${record.approval_stage}/${record.approval_total} · ${record.current_approval_role||''}`:'-' }}</template>
-          <template v-else-if="column.key==='cloud_platform_id'">{{ platforms.find(item=>item.id===record.cloud_platform_id)?.platform_name||'-' }}</template>
-          <template v-else-if="column.key==='spec'">{{ record.resource_count||1 }}台 · {{ record.cpu_cores }}核/{{ record.memory_gb }}GB</template>
-          <template v-else-if="column.key==='actions'"><a-space :size="12" wrap>
-            <a-button size="small" @click="showDetail(record)">详情</a-button>
-            <template v-if="record.ticket_status==='pending_approval'&&record.flowStatus==='running'">
-              <template v-if="todoFor(record)">
-                <a-button v-access:code="['infra:resource-ticket:approve']" type="primary" size="small" @click="openFlowAction(record,'approve')">流程通过</a-button>
-                <a-button v-access:code="['infra:resource-ticket:approve']" danger size="small" @click="openFlowAction(record,'reject')">流程拒绝</a-button>
+      <Grid table-title="资源工单">
+        <template #toolbar-tools>
+          <TableAction
+            :actions="[
+              {
+                label: '创建资源工单',
+                type: 'primary',
+                icon: ACTION_ICON.ADD,
+                auth: ['infra:resource-ticket:create'],
+                onClick: openCreate,
+              },
+            ]"
+          />
+        </template>
+        <template #ticketType="{ row }"><a-tag :color="row.risk_level==='critical'?'red':row.risk_level==='high'?'orange':'blue'">{{ ticketTypeLabel[row.ticket_type]||row.ticket_type }}</a-tag></template>
+        <template #resourceType="{ row }"><a-tag>{{ typeLabel[row.resource_type]||row.resource_type }}</a-tag></template>
+        <template #status="{ row }"><a-tag :color="statusMap[row.ticket_status]?.color">{{ statusMap[row.ticket_status]?.label||row.ticket_status }}</a-tag></template>
+        <template #progress="{ row }">{{ row.ticket_status==='pending_approval'?`${row.approval_stage}/${row.approval_total} · ${row.current_approval_role||''}`:'-' }}</template>
+        <template #platform="{ row }">{{ platforms.find(item=>item.id===row.cloud_platform_id)?.platform_name||'-' }}</template>
+        <template #spec="{ row }">{{ row.resource_count||1 }}台 · {{ row.cpu_cores }}核/{{ row.memory_gb }}GB</template>
+        <template #action="{ row }"><a-space :size="8" wrap>
+            <a-button size="small" @click="showDetail(row)">详情</a-button>
+            <template v-if="row.ticket_status==='pending_approval'&&row.flowStatus==='running'">
+              <template v-if="todoFor(row)">
+                <a-button v-access:code="['infra:resource-ticket:approve']" type="primary" size="small" @click="openFlowAction(row,'approve')">流程通过</a-button>
+                <a-button v-access:code="['infra:resource-ticket:approve']" danger size="small" @click="openFlowAction(row,'reject')">流程拒绝</a-button>
               </template>
               <a-tooltip v-else title="原生流程审批中，由步骤办理人处理（流程实例 / 我的待办）">
                 <a-tag color="blue">流程审批中</a-tag>
               </a-tooltip>
             </template>
-            <a-button v-if="record.ticket_status==='pending_approval'&&record.flowStatus!=='running'" v-access:code="['infra:resource-ticket:approve']" type="primary" size="small" @click="handleApprove(record)">通过</a-button>
-            <a-button v-if="record.ticket_status==='pending_approval'&&record.flowStatus!=='running'" v-access:code="['infra:resource-ticket:approve']" danger size="small" @click="handleReject(record)">拒绝</a-button>
-            <a-button v-if="(record.ticket_status==='pending_provision'||record.ticket_status==='approved')&&record.ticket_type==='create'&&record.resource_type==='cloud'" v-access:code="['infra:resource-ticket:provision']" type="primary" size="small" @click="openProvision(record)">登记配置</a-button>
-            <a-tag v-else-if="record.ticket_status==='pending_provision'||record.ticket_status==='approved'" color="orange">待安全执行</a-tag>
-            <a-button v-if="record.ticket_status==='pending_delivery'" v-access:code="['infra:resource-ticket:deliver']" type="primary" size="small" @click="openDeliver(record)">确认交付</a-button>
-            <a-popconfirm v-if="record.ticket_status==='rejected'" title="确认删除已拒绝工单?" @confirm="deleteResourceTicket(record.id!).then(fetchData)"><a-button v-access:code="['infra:resource-ticket:delete']" danger size="small">删除</a-button></a-popconfirm>
+            <a-button v-if="row.ticket_status==='pending_approval'&&row.flowStatus!=='running'" v-access:code="['infra:resource-ticket:approve']" type="primary" size="small" @click="handleApprove(row)">通过</a-button>
+            <a-button v-if="row.ticket_status==='pending_approval'&&row.flowStatus!=='running'" v-access:code="['infra:resource-ticket:approve']" danger size="small" @click="handleReject(row)">拒绝</a-button>
+            <a-button v-if="(row.ticket_status==='pending_provision'||row.ticket_status==='approved')&&row.ticket_type==='create'&&row.resource_type==='cloud'" v-access:code="['infra:resource-ticket:provision']" type="primary" size="small" @click="openProvision(row)">登记配置</a-button>
+            <a-tag v-else-if="row.ticket_status==='pending_provision'||row.ticket_status==='approved'" color="orange">待安全执行</a-tag>
+            <a-button v-if="row.ticket_status==='pending_delivery'" v-access:code="['infra:resource-ticket:deliver']" type="primary" size="small" @click="openDeliver(row)">确认交付</a-button>
+            <a-popconfirm v-if="row.ticket_status==='rejected'" title="确认删除已拒绝工单?" @confirm="deleteResourceTicket(row.id!).then(() => gridApi.query())"><a-button v-access:code="['infra:resource-ticket:delete']" danger size="small">删除</a-button></a-popconfirm>
           </a-space></template>
-        </template>
-      </a-table>
+      </Grid>
 
       <a-modal v-model:open="detailVisible" title="工单审批详情" width="760px" :footer="null">
         <template v-if="detailTicket">

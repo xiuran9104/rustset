@@ -1,49 +1,218 @@
 <script lang="ts" setup>
-import { ref, onMounted, onActivated } from 'vue';
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type { ScanServiceProviderApi } from '#/api/scan/service-provider';
+
+import { onActivated, ref } from 'vue';
+
 import { Page } from '@vben/common-ui';
+
 import { message } from 'ant-design-vue';
-import { getServiceProviderList, createServiceProvider, updateServiceProvider, deleteServiceProvider } from '#/api/scan/service-provider';
-import { useLocalTableSearch } from '../composables/useLocalTableSearch';
-interface Provider { id?: number; provider_name: string; provider_code: string; short_name: string; contact_person: string; contact_phone: string; contact_email: string; headquarters: string; service_area: string; business_license: string; status: string; }
-const data = ref<Provider[]>([]); const loading = ref(false); const modalVisible = ref(false); const editingId = ref<number | undefined>();
-const { filteredRows, searchText } = useLocalTableSearch(data, ['provider_name','provider_code','short_name','headquarters','service_area']);
-const form = ref<Provider>({ provider_name: '', provider_code: '', short_name: '', contact_person: '', contact_phone: '', contact_email: '', headquarters: '', service_area: '', business_license: '', status: 'active' });
-const columns = [{ title: '服务商名称', dataIndex: 'provider_name' }, { title: '编码', dataIndex: 'provider_code' }, { title: '简称', dataIndex: 'short_name' }, { title: '总部', dataIndex: 'headquarters' }, { title: '服务区域', dataIndex: 'service_area' }, { title: '状态', dataIndex: 'status' }, { title: '操作', key: 'actions', width: 200 }];
-async function fetchData() { loading.value = true; try { data.value = await getServiceProviderList() as any; } catch { message.error('加载失败'); } finally { loading.value = false; } }
-onMounted(fetchData);
+
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
+import {
+  createServiceProvider,
+  deleteServiceProvider,
+  getServiceProviderList,
+  updateServiceProvider,
+} from '#/api/scan/service-provider';
+
+type Provider = ScanServiceProviderApi.ServiceProvider;
+type ProviderForm = Omit<Provider, 'created_at' | 'id' | 'updated_at'>;
+
+// 服务商后端为全量 list 接口：query 内按关键字过滤 + 切片分页。
+async function queryProviders(
+  { page }: { page: { currentPage: number; pageSize: number } },
+  formValues: Record<string, unknown>,
+) {
+  const all = await getServiceProviderList();
+  const keyword = String(formValues?.keyword ?? '')
+    .trim()
+    .toLowerCase();
+  const filtered = keyword
+    ? all.filter((row) =>
+        `${row.provider_name} ${row.provider_code} ${row.short_name} ${row.headquarters} ${row.service_area}`
+          .toLowerCase()
+          .includes(keyword),
+      )
+    : all;
+  const start = (page.currentPage - 1) * page.pageSize;
+  return {
+    list: filtered.slice(start, start + page.pageSize),
+    total: filtered.length,
+  };
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: [
+      {
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '搜索服务商' },
+        fieldName: 'keyword',
+        label: '关键字',
+      },
+    ],
+  },
+  gridOptions: {
+    columns: [
+      { type: 'seq', title: '序号', width: 50 },
+      { field: 'provider_name', title: '服务商名称', minWidth: 140 },
+      { field: 'provider_code', title: '编码', width: 110 },
+      { field: 'short_name', title: '简称', width: 110 },
+      { field: 'headquarters', title: '总部' },
+      { field: 'service_area', title: '服务区域' },
+      { field: 'status', title: '状态', width: 90, slots: { default: 'status' } },
+      {
+        field: 'action',
+        title: '操作',
+        width: 160,
+        fixed: 'right',
+        slots: { default: 'action' },
+      },
+    ],
+    height: 'auto',
+    keepSource: true,
+    proxyConfig: { ajax: { query: queryProviders } },
+    rowConfig: { keyField: 'id', isHover: true },
+    toolbarConfig: { refresh: true, search: true },
+  } as VxeTableGridOptions<Provider>,
+  gridEvents: {},
+});
+
 // keep-alive 标签页切回时刷新列表
-onActivated(fetchData);
-async function openCreate() { await fetchData(); editingId.value = undefined; form.value = { provider_name: '', provider_code: '', short_name: '', contact_person: '', contact_phone: '', contact_email: '', headquarters: '', service_area: '', business_license: '', status: 'active' }; modalVisible.value = true; }
-async function openEdit(r: Provider) { await fetchData(); editingId.value = r.id; form.value = { ...r }; modalVisible.value = true; }
-async function handleSubmit() { if (editingId.value) { await updateServiceProvider(editingId.value, form.value as any); message.success('更新成功'); } else { await createServiceProvider(form.value as any); message.success('创建成功'); } modalVisible.value = false; fetchData(); }
+onActivated(() => {
+  gridApi.query();
+});
+
+/* ---------- 新建/编辑弹窗（沿用原表单结构） ---------- */
+const modalVisible = ref(false);
+const editingId = ref<number | undefined>();
+const form = ref<ProviderForm>({
+  business_license: '',
+  contact_email: '',
+  contact_person: '',
+  contact_phone: '',
+  headquarters: '',
+  provider_code: '',
+  provider_name: '',
+  service_area: '',
+  short_name: '',
+  status: 'active',
+});
+
+function openCreate() {
+  editingId.value = undefined;
+  form.value = {
+    business_license: '',
+    contact_email: '',
+    contact_person: '',
+    contact_phone: '',
+    headquarters: '',
+    provider_code: '',
+    provider_name: '',
+    service_area: '',
+    short_name: '',
+    status: 'active',
+  };
+  modalVisible.value = true;
+}
+function openEdit(row: Provider) {
+  editingId.value = row.id;
+  form.value = { ...row };
+  modalVisible.value = true;
+}
+async function handleSubmit() {
+  try {
+    if (editingId.value) {
+      await updateServiceProvider(editingId.value, form.value as Provider);
+      message.success('更新成功');
+    } else {
+      await createServiceProvider(form.value as Provider);
+      message.success('创建成功');
+    }
+    modalVisible.value = false;
+    gridApi.query();
+  } catch {
+    message.error('保存失败');
+  }
+}
+async function handleDelete(row: Provider) {
+  try {
+    await deleteServiceProvider(row.id!);
+    message.success('删除成功');
+    gridApi.query();
+  } catch {
+    message.error('删除失败');
+  }
+}
 </script>
+
 <template>
   <Page auto-content-height>
-    <div style="padding:16px">
-      <a-space :size="24" style="margin-bottom:20px"><a-button v-access:code="['infra:service-provider:create']" type="primary" @click="openCreate">新建服务商</a-button><a-input-search v-model:value="searchText" placeholder="搜索服务商" allow-clear style="width:260px" /><a-button @click="fetchData">刷新</a-button></a-space>
-      <a-table :columns="columns" :data-source="filteredRows" :loading="loading" row-key="id" size="middle" :pagination="{pageSize:20}">
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'status'"><a-tag :color="record.status === 'active' ? 'green' : 'red'">{{ record.status }}</a-tag></template>
-          <template v-if="column.key === 'actions'">
-            <a-space><a-button v-access:code="['infra:service-provider:update']" size="small" @click="openEdit(record)">编辑</a-button><a-popconfirm title="确认删除?" @confirm="deleteServiceProvider(record.id!).then(fetchData)"><a-button v-access:code="['infra:service-provider:delete']" size="small" danger>删除</a-button></a-popconfirm></a-space>
-          </template>
-        </template>
-      </a-table>
-      <a-modal v-model:open="modalVisible" :title="editingId ? '编辑服务商' : '新建服务商'" @ok="handleSubmit" width="600px">
-        <a-form layout="vertical">
-          <a-row :gutter="16">
-            <a-col :span="8"><a-form-item label="名称" required><a-input v-model:value="form.provider_name" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="编码" required><a-input v-model:value="form.provider_code" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="简称" required><a-input v-model:value="form.short_name" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="联系人" required><a-input v-model:value="form.contact_person" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="电话" required><a-input v-model:value="form.contact_phone" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="邮箱" required><a-input v-model:value="form.contact_email" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="总部" required><a-input v-model:value="form.headquarters" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="服务区域" required><a-input v-model:value="form.service_area" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="营业执照" required><a-input v-model:value="form.business_license" /></a-form-item></a-col>
-          </a-row>
-        </a-form>
-      </a-modal>
-    </div>
+    <Grid table-title="云服务商">
+      <template #toolbar-tools>
+        <TableAction
+          :actions="[
+            {
+              label: '新建服务商',
+              type: 'primary',
+              icon: ACTION_ICON.ADD,
+              auth: ['infra:service-provider:create'],
+              onClick: openCreate,
+            },
+          ]"
+        />
+      </template>
+      <template #status="{ row }">
+        <a-tag :color="row.status === 'active' ? 'green' : 'red'">
+          {{ row.status }}
+        </a-tag>
+      </template>
+      <template #action="{ row }">
+        <TableAction
+          :actions="[
+            {
+              label: '编辑',
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['infra:service-provider:update'],
+              onClick: openEdit.bind(null, row),
+            },
+            {
+              label: '删除',
+              type: 'link',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['infra:service-provider:delete'],
+              popConfirm: {
+                title: '确认删除?',
+                confirm: handleDelete.bind(null, row),
+              },
+            },
+          ]"
+        />
+      </template>
+    </Grid>
+
+    <a-modal
+      v-model:open="modalVisible"
+      :title="editingId ? '编辑服务商' : '新建服务商'"
+      width="600px"
+      @ok="handleSubmit"
+    >
+      <a-form layout="vertical">
+        <a-row :gutter="16">
+          <a-col :span="8"><a-form-item label="名称" required><a-input v-model:value="form.provider_name" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="编码" required><a-input v-model:value="form.provider_code" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="简称" required><a-input v-model:value="form.short_name" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="联系人" required><a-input v-model:value="form.contact_person" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="电话" required><a-input v-model:value="form.contact_phone" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="邮箱" required><a-input v-model:value="form.contact_email" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="总部" required><a-input v-model:value="form.headquarters" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="服务区域" required><a-input v-model:value="form.service_area" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="营业执照" required><a-input v-model:value="form.business_license" /></a-form-item></a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
   </Page>
 </template>
