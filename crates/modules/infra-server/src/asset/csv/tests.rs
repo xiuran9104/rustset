@@ -9,10 +9,6 @@ fn network_policy_import_validates_action_and_required_columns() {
     let mut row = vec![String::new(); headers.len()];
     for (index, value) in [
         "核心防火墙",
-        "目的单位",
-        "目的项目",
-        "源单位",
-        "源项目",
         "互联网域",
         "10.0.0.0/24",
         "服务器域",
@@ -29,7 +25,7 @@ fn network_policy_import_validates_action_and_required_columns() {
         row[index] = value.into();
     }
     assert!(payload(NETWORK_POLICY, &headers, &row).is_ok());
-    row[13] = "unknown".into();
+    row[9] = "unknown".into();
     assert_eq!(
         payload(NETWORK_POLICY, &headers, &row).unwrap_err(),
         "action 必须为 allow 或 deny"

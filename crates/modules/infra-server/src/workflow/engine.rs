@@ -197,6 +197,7 @@ pub(crate) fn validate_definition(definition: &Value) -> Result<Vec<Value>, Stri
         "llm",
         "knowledge",
         "agent",
+        "http",
     ];
     let mut keys: Vec<String> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
@@ -257,6 +258,29 @@ pub(crate) fn validate_definition(definition: &Value) -> Result<Vec<Value>, Stri
             "ticket_wait" => {
                 if config.get("ticketId").is_none() && config.get("ticketIdFrom").is_none() {
                     return Err(format!("步骤 {key} 需要配置 ticketId 或 ticketIdFrom"));
+                }
+            }
+            // http 独立节点：参数形状与 http_request 动作 params 一致
+            // （method/url/headers/body/timeoutSeconds/successStatus），
+            // 支持平铺 config 或包一层 config.params 两种形态。
+            "http" => {
+                let params = config.get("params").unwrap_or(&config);
+                let method = params
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let url = params
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if method.trim().is_empty() {
+                    return Err(format!("步骤 {key} 需要配置 method（GET/POST/PUT/DELETE）"));
+                }
+                let url = url.trim();
+                if url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err(format!(
+                        "步骤 {key} 的 url 必填且必须以 http:// 或 https:// 开头"
+                    ));
                 }
             }
             _ => {}
@@ -610,12 +634,12 @@ async fn advance_once(state: &crate::InfraState, tenant: &TenantContext, instanc
                         // 有进展：回到驱动循环处理下一步。
                         return Ok(true);
                     }
-                    "auto" | "llm" | "knowledge" | "agent" => {
+                    "auto" | "llm" | "knowledge" | "agent" | "http" => {
                         // 提交当前事务再执行动作（动作内含网络 IO 与独立写入），
                         // 执行结果由 execute_step 落库并触发下一轮推进；
                         // Box::pin 断开 execute_step ⇄ advance 的异步递归。
-                        // AI 节点（llm/knowledge/agent）走同一路径——execute_step
-                        // 内部按类型分发到 ai_nodes 执行器。
+                        // AI 节点（llm/knowledge/agent）与 http 节点走同一路径——
+                        // execute_step 内部按类型分发到对应执行器。
                         tx.commit().await.map_err(|e| e.to_string())?;
                         Box::pin(super::actions::execute_step(
                             state,
@@ -636,8 +660,13 @@ async fn advance_once(state: &crate::InfraState, tenant: &TenantContext, instanc
                     tx.commit().await.map_err(|e| e.to_string())?;
                     return Ok(false);
                 }
-                if step_type == "auto" || step_type == "llm" || step_type == "knowledge" || step_type == "agent" {
-                    // auto 步骤 active：要么重试到期（runner 调来），要么退避中。
+                if step_type == "auto"
+                    || step_type == "llm"
+                    || step_type == "knowledge"
+                    || step_type == "agent"
+                    || step_type == "http"
+                {
+                    // auto/http 步骤 active：要么重试到期（runner 调来），要么退避中。
                     let retry_due = sqlx::query_scalar::<_, bool>(
                         "SELECT retry_at IS NULL OR retry_at <= now() FROM infra_flow_step
                          WHERE id=$1",
@@ -824,5 +853,49 @@ mod tests {
             {"key":"b","name":"B","type":"notification","config":{}}
         ]});
         assert!(validate_definition(&def).is_ok());
+    }
+
+    #[test]
+    fn http_node_validation_accepts_flat_and_params_shapes() {
+        // 平铺 config 形态
+        let flat = json!({"steps":[
+            {"key":"call","name":"回调","type":"http",
+             "config":{"method":"POST","url":"https://example.com/hook"}}
+        ]});
+        assert!(validate_definition(&flat).is_ok());
+        // config.params 包裹形态
+        let wrapped = json!({"steps":[
+            {"key":"call","name":"回调","type":"http",
+             "config":{"params":{"method":"GET","url":"http://example.com/ping"}}}
+        ]});
+        assert!(validate_definition(&wrapped).is_ok());
+    }
+
+    #[test]
+    fn http_node_validation_rejects_missing_or_foreign_url() {
+        let missing = json!({"steps":[
+            {"key":"call","name":"回调","type":"http","config":{"method":"GET"}}
+        ]});
+        let err = validate_definition(&missing).unwrap_err();
+        assert!(err.contains("url"), "got: {err}");
+
+        let empty = json!({"steps":[
+            {"key":"call","name":"回调","type":"http",
+             "config":{"method":"GET","url":""}}
+        ]});
+        assert!(validate_definition(&empty).is_err());
+
+        let foreign = json!({"steps":[
+            {"key":"call","name":"回调","type":"http",
+             "config":{"method":"GET","url":"ftp://example.com"}}
+        ]});
+        let err = validate_definition(&foreign).unwrap_err();
+        assert!(err.contains("http://"), "got: {err}");
+
+        let no_method = json!({"steps":[
+            {"key":"call","name":"回调","type":"http",
+             "config":{"url":"https://example.com"}}
+        ]});
+        assert!(validate_definition(&no_method).is_err());
     }
 }

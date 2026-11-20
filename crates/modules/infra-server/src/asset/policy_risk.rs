@@ -569,10 +569,6 @@ mod tests {
             &tenant,
             json!({
                 "firewall_name": "integration-risk-firewall",
-                "destination_organization": "测试单位",
-                "destination_project": "测试项目",
-                "source_organization": "来源单位",
-                "source_project": "来源项目",
                 "source_security_zone": "互联网域",
                 "source_ip": "0.0.0.0/0",
                 "destination_security_zone": "服务器域",

@@ -266,6 +266,9 @@ struct BpmnElement {
 struct BpmnFlow {
     source: String,
     target: String,
+    /// sequenceFlow 子元素 conditionExpression 的文本（未转义后），
+    /// None = 无条件边。
+    condition: Option<String>,
 }
 
 /// 解析 BPMN 2.0 XML → 流程元素 + 连接。
@@ -281,69 +284,62 @@ fn parse_bpmn(xml: &str) -> Result<(String, Vec<BpmnElement>, Vec<BpmnFlow>), St
     let mut flows: Vec<BpmnFlow> = Vec::new();
     let mut cur_source = String::new();
     let mut cur_target = String::new();
+    // conditionExpression 捕获：Start 置标志，Text 存文本（去转义），
+    // End 写入待定条件（sequenceFlow 结束时随 BpmnFlow 一起落袋）。
+    let mut in_condition = false;
+    let mut condition_text = String::new();
+    let mut pending_condition: Option<String> = None;
     let mut skipped: Vec<&str> = Vec::new();
-
-    let handle_attrs = |e: &quick_xml::events::BytesStart| -> (String, String) {
-        let mut id = String::new();
-        let mut name = String::new();
-        for attr in e.attributes().filter_map(|a| a.ok()) {
-            match attr.key.as_ref() {
-                b"id" => id = String::from_utf8_lossy(&attr.value).to_string(),
-                b"name" => name = String::from_utf8_lossy(&attr.value).to_string(),
-                _ => {}
-            }
-        }
-        (id, name)
-    };
-
-    let handle_flow_attrs = |e: &quick_xml::events::BytesStart| -> (String, String) {
-        let mut source = String::new();
-        let mut target = String::new();
-        for attr in e.attributes().filter_map(|a| a.ok()) {
-            match attr.key.as_ref() {
-                b"sourceRef" => source = String::from_utf8_lossy(&attr.value).to_string(),
-                b"targetRef" => target = String::from_utf8_lossy(&attr.value).to_string(),
-                _ => {}
-            }
-        }
-        (source, target)
-    };
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
-                match tag.as_str() {
-                    "process" => {
-                        let (_, name) = handle_attrs(&e);
-                        process_name = name;
+            Ok(Event::Start(e)) => {
+                // 开标签统一分发：Start 与 Empty 共用；Empty（自闭合标签）
+                // 不会产生 End 事件——sequenceFlow 必须当场落袋，否则真实
+                // 工具导出的无条件边 `<sequenceFlow .../>` 会被静默丢弃；
+                // 有子元素的 Start 流程等待 End 顺带收走 conditionExpression。
+                handle_open(
+                    &e, false, &mut process_name, &mut elements, &mut flows,
+                    &mut cur_source, &mut cur_target, &mut pending_condition,
+                    &mut in_condition, &mut condition_text, &mut skipped,
+                )?;
+            }
+            Ok(Event::Empty(e)) => {
+                handle_open(
+                    &e, true, &mut process_name, &mut elements, &mut flows,
+                    &mut cur_source, &mut cur_target, &mut pending_condition,
+                    &mut in_condition, &mut condition_text, &mut skipped,
+                )?;
+            }
+            Ok(Event::Text(e)) => {
+                if in_condition {
+                    // quick-xml 不自动去转义：`${a &gt; b}` 需还原为 `${a > b}`。
+                    if let Ok(text) = e.unescape() {
+                        condition_text.push_str(text.trim());
                     }
-                    "userTask" | "serviceTask" | "exclusiveGateway" | "endEvent" => {
-                        let (id, name) = handle_attrs(&e);
-                        let display_name = if name.is_empty() { id.clone() } else { name };
-                        elements.push(BpmnElement {
-                            id,
-                            name: display_name,
-                            kind: tag,
-                        });
-                    }
-                    "sequenceFlow" => {
-                        let (s, t) = handle_flow_attrs(&e);
-                        cur_source = s;
-                        cur_target = t;
-                    }
-                    "subProcess" | "parallelGateway" | "inclusiveGateway" | "callActivity" => {
-                        skipped.push(Box::leak(tag.into_boxed_str()));
-                    }
-                    _ => {}
                 }
             }
             Ok(Event::End(e)) => {
-                if e.name().as_ref() == b"sequenceFlow"
-                    && !cur_source.is_empty()
-                    && !cur_target.is_empty()
-                {
-                    flows.push(BpmnFlow { source: cur_source.clone(), target: cur_target.clone() });
+                match e.name().as_ref() {
+                    b"conditionExpression" => {
+                        in_condition = false;
+                        let text = condition_text.trim().to_string();
+                        if !text.is_empty() {
+                            pending_condition = Some(text);
+                        }
+                    }
+                    b"sequenceFlow" => {
+                        if !cur_source.is_empty() && !cur_target.is_empty() {
+                            flows.push(BpmnFlow {
+                                source: cur_source.clone(),
+                                target: cur_target.clone(),
+                                condition: pending_condition.take(),
+                            });
+                        }
+                        cur_source.clear();
+                        cur_target.clear();
+                    }
+                    _ => {}
                 }
             }
             Ok(Event::Eof) => break,
@@ -356,6 +352,75 @@ fn parse_bpmn(xml: &str) -> Result<(String, Vec<BpmnElement>, Vec<BpmnFlow>), St
         tracing::warn!(?skipped, "BPMN import skipped unsupported elements");
     }
     Ok((process_name, elements, flows))
+}
+
+/// 开标签统一分发（parse_bpmn 的 Start 与 Empty 共用）。
+/// `empty=true` 表示自闭合标签——它不会产生 End 事件，sequenceFlow 必须
+/// 当场落袋（无条件），否则真实工具导出的 `<sequenceFlow .../>` 边会被
+/// 静默丢弃；有子元素的 Start sequenceFlow 等 End 顺带收走条件。
+#[allow(clippy::too_many_arguments)]
+fn handle_open(
+    e: &quick_xml::events::BytesStart,
+    empty: bool,
+    process_name: &mut String,
+    elements: &mut Vec<BpmnElement>,
+    flows: &mut Vec<BpmnFlow>,
+    cur_source: &mut String,
+    cur_target: &mut String,
+    pending_condition: &mut Option<String>,
+    in_condition: &mut bool,
+    condition_text: &mut String,
+    skipped: &mut Vec<&'static str>,
+) -> Result<(), String> {
+    let attr = |key: &[u8]| -> String {
+        e.attributes()
+            .filter_map(|a| a.ok())
+            .find(|a| a.key.as_ref() == key)
+            .map(|a| String::from_utf8_lossy(&a.value).to_string())
+            .unwrap_or_default()
+    };
+    let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+    match tag.as_str() {
+        "process" => {
+            *process_name = attr(b"name");
+        }
+        "userTask" | "serviceTask" | "exclusiveGateway" | "endEvent" => {
+            let id = attr(b"id");
+            let name = attr(b"name");
+            let display_name = if name.is_empty() { id.clone() } else { name };
+            elements.push(BpmnElement {
+                id,
+                name: display_name,
+                kind: tag,
+            });
+        }
+        "sequenceFlow" => {
+            let source = attr(b"sourceRef");
+            let target = attr(b"targetRef");
+            if empty {
+                if !source.is_empty() && !target.is_empty() {
+                    flows.push(BpmnFlow {
+                        source,
+                        target,
+                        condition: None,
+                    });
+                }
+            } else {
+                *cur_source = source;
+                *cur_target = target;
+                *pending_condition = None;
+            }
+        }
+        "conditionExpression" => {
+            *in_condition = true;
+            condition_text.clear();
+        }
+        "subProcess" | "parallelGateway" | "inclusiveGateway" | "callActivity" => {
+            skipped.push(Box::leak(tag.into_boxed_str()));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// BPMN 元素 → 流程定义步骤 + next 出口。
@@ -389,11 +454,16 @@ fn bpmn_to_steps(elements: &[BpmnElement], flows: &[BpmnFlow]) -> Result<Vec<Val
         steps.push(step);
     }
 
-    // sequenceFlow → next 出口
+    // sequenceFlow → next 出口（带 conditionExpression 的边映射为引擎
+    // evaluate_condition 的 when 结构；无法解析时回退无条件边，不阻塞导入）
     let mut next_map: HashMap<String, Vec<Value>> = HashMap::new();
     for flow in flows {
         if let (Some(sk), Some(tk)) = (key_map.get(flow.source.as_str()), key_map.get(flow.target.as_str())) {
-            next_map.entry(sk.clone()).or_default().push(json!({"to": tk}));
+            let edge = match flow.condition.as_deref().and_then(bpmn_condition_to_when) {
+                Some(when) => json!({"to": tk, "when": when}),
+                None => json!({"to": tk}),
+            };
+            next_map.entry(sk.clone()).or_default().push(edge);
         }
     }
     for step in steps.iter_mut() {
@@ -406,6 +476,66 @@ fn bpmn_to_steps(elements: &[BpmnElement], flows: &[BpmnFlow]) -> Result<Vec<Val
         }
     }
     Ok(steps)
+}
+
+/// BPMN 条件表达式 → 引擎 when 条件 `{"field","op","value"}`
+/// （engine::evaluate_condition 的格式）。
+/// 解析 `${field op value}` 形态：op 支持 ==/!=/>/>=/</<= →
+/// eq/ne/gt/gte/lt/lte；value 尝试数字否则字符串（剥引号）。
+/// 无法解析返回 None——调用方回退无条件边，不阻塞导入。
+fn bpmn_condition_to_when(expr: &str) -> Option<Value> {
+    let inner = expr.trim();
+    // ${...} 包裹可省；字段/值两端空白容忍。
+    let inner = inner
+        .strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(inner)
+        .trim();
+    if inner.is_empty() {
+        return None;
+    }
+    // 双字符运算符先于单字符匹配，避免 >= 被切成 > + =。
+    const OPS: [(&str, &str); 6] = [
+        ("==", "eq"),
+        ("!=", "ne"),
+        (">=", "gte"),
+        ("<=", "lte"),
+        (">", "gt"),
+        ("<", "lt"),
+    ];
+    // 取最早出现的运算符（同位置先匹配到的双字符运算符优先）。
+    let mut found: Option<(usize, &str, &str)> = None;
+    for (token, op) in OPS {
+        if let Some(pos) = inner.find(token) {
+            if found.is_none_or(|(p, _, _)| pos < p) {
+                found = Some((pos, token, op));
+            }
+        }
+    }
+    let (pos, token, op) = found?;
+    let field = inner[..pos].trim();
+    let raw_value = inner[pos + token.len()..].trim();
+    // `${a === b}` 之类：值以 = 开头说明运算符非标准，回退无条件边。
+    if field.is_empty() || raw_value.is_empty() || raw_value.starts_with('=') {
+        return None;
+    }
+    let value = if let Ok(n) = raw_value.parse::<i64>() {
+        json!(n)
+    } else if let Some(f) = raw_value.parse::<f64>().ok().filter(|f| f.is_finite()) {
+        json!(f)
+    } else {
+        let unquoted = raw_value
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| {
+                raw_value
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+            })
+            .unwrap_or(raw_value);
+        json!(unquoted)
+    };
+    Some(json!({"field": field, "op": op, "value": value}))
 }
 
 async fn import_bpmn(
@@ -506,6 +636,20 @@ async fn flow_node_types(
             ]
         }),
         json!({
+            "type": "http", "name": "HTTP 请求", "icon": "🌐", "color": "#13c2c2",
+            "fields": [
+                { "key": "method", "label": "方法", "widget": "select", "required": true,
+                  "options": ["GET", "POST", "PUT", "DELETE"], "default": "GET" },
+                { "key": "url", "label": "请求地址", "widget": "textarea_with_vars", "required": true,
+                  "placeholder": "https://example.com/api?kw={{payload.ecsName}}" },
+                { "key": "headers", "label": "请求头 JSON", "widget": "json_editor" },
+                { "key": "body", "label": "请求体", "widget": "textarea_with_vars" },
+                { "key": "timeoutSeconds", "label": "超时(秒)", "widget": "number", "default": 30 },
+                { "key": "successStatus", "label": "预期成功状态码", "widget": "text",
+                  "placeholder": "如 200 或 200,204，缺省 2xx" }
+            ]
+        }),
+        json!({
             "type": "notification", "name": "通知", "icon": "bell", "color": "#8c8c8c",
             "fields": [
                 { "key": "assignee.role", "label": "通知角色", "widget": "text", "default": "super_admin" }
@@ -519,4 +663,116 @@ async fn flow_node_types(
             ]
         }),
     ])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bpmn_condition_maps_all_operators() {
+        let parse = |expr: &str| bpmn_condition_to_when(expr).unwrap();
+        assert_eq!(
+            parse("${amount > 1000}"),
+            json!({"field":"amount","op":"gt","value":1000})
+        );
+        assert_eq!(
+            parse("${amount >= 1000.5}"),
+            json!({"field":"amount","op":"gte","value":1000.5})
+        );
+        assert_eq!(
+            parse("${count < 5}"),
+            json!({"field":"count","op":"lt","value":5})
+        );
+        assert_eq!(
+            parse("${count <= 0}"),
+            json!({"field":"count","op":"lte","value":0})
+        );
+        assert_eq!(
+            parse("${status == 'approved'}"),
+            json!({"field":"status","op":"eq","value":"approved"})
+        );
+        assert_eq!(
+            parse("${status != \"rejected\"}"),
+            json!({"field":"status","op":"ne","value":"rejected"})
+        );
+        // 非 ${} 包裹的裸表达式同样解析（宽容输入）
+        assert_eq!(
+            parse("riskLevel == high"),
+            json!({"field":"riskLevel","op":"eq","value":"high"})
+        );
+        // 值里的数字/字符串分型
+        assert_eq!(
+            parse("${port == 8080}"),
+            json!({"field":"port","op":"eq","value":8080})
+        );
+    }
+
+    #[test]
+    fn bpmn_condition_invalid_falls_back_to_none() {
+        // 无运算符
+        assert_eq!(bpmn_condition_to_when("${just_a_field}"), None);
+        // 单个 = 不在支持列表
+        assert_eq!(bpmn_condition_to_when("${a = b}"), None);
+        // === 非标准运算符
+        assert_eq!(bpmn_condition_to_when("${a === b}"), None);
+        // 空表达式
+        assert_eq!(bpmn_condition_to_when(""), None);
+        assert_eq!(bpmn_condition_to_when("${}"), None);
+        // 缺字段 / 缺值
+        assert_eq!(bpmn_condition_to_when("${ == 5}"), None);
+        assert_eq!(bpmn_condition_to_when("${a > }"), None);
+    }
+
+    #[test]
+    fn bpmn_import_maps_condition_expression_to_when() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <process id="risk" name="风险审批">
+    <startEvent id="start"/>
+    <userTask id="triage" name="初审"/>
+    <exclusiveGateway id="gate" name="金额判断"/>
+    <userTask id="big" name="大额审批"/>
+    <userTask id="small" name="小额直达"/>
+    <endEvent id="end"/>
+    <sequenceFlow id="f1" sourceRef="start" targetRef="triage"/>
+    <sequenceFlow id="f2" sourceRef="triage" targetRef="gate"/>
+    <sequenceFlow id="f3" sourceRef="gate" targetRef="big">
+      <conditionExpression xsi:type="tFormalExpression">${amount &gt; 1000}</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="f4" sourceRef="gate" targetRef="small">
+      <conditionExpression xsi:type="tFormalExpression">${amount &lt;= 1000}</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="f5" sourceRef="big" targetRef="end"/>
+    <sequenceFlow id="f6" sourceRef="small" targetRef="end"/>
+  </process>
+</definitions>"#;
+        let (_, elements, flows) = parse_bpmn(xml).unwrap();
+        let steps = bpmn_to_steps(&elements, &flows).unwrap();
+        // gate → big 边带 when（gt 1000）；gate → small 边带 when（lte 1000）。
+        let gate = steps
+            .iter()
+            .find(|s| s["key"] == "s2")
+            .expect("gateway step s2");
+        let next = gate["next"].as_array().unwrap();
+        assert_eq!(next.len(), 2);
+        assert_eq!(
+            next[0],
+            json!({"to":"s3","when":{"field":"amount","op":"gt","value":1000}})
+        );
+        assert_eq!(
+            next[1],
+            json!({"to":"s4","when":{"field":"amount","op":"lte","value":1000}})
+        );
+        // 无条件边保持 {"to": ...} 原样。
+        let triage = steps
+            .iter()
+            .find(|s| s["key"] == "s1")
+            .expect("task step s1");
+        assert_eq!(triage["next"], json!([{"to":"s2"}]));
+        // 导入产物整体通过定义校验（含 next 引用与环检测）。
+        let definition = json!({"steps": steps});
+        assert!(super::super::engine::validate_definition(&definition).is_ok());
+    }
 }

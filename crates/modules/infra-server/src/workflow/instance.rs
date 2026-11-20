@@ -80,14 +80,35 @@ async fn page(
     let tenant = TenantContext::from_user(&user)?;
     let pn = params.page_no.unwrap_or(1).max(1);
     let ps = params.page_size.unwrap_or(10).clamp(1, 200);
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM infra_flow_instance WHERE tenant_id=$1 AND deleted=0",
-    )
-    .bind(tenant.id())
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|_| AppError::internal("failed to count flow instances"))?;
-    let list = sqlx::query_scalar::<_, Value>(
+    // definitionName 过滤（前端按定义查看实例）：便携 UPPER-LIKE，参数化绑定。
+    let definition = params
+        .definition_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let (definition_clause, limit, offset) = if definition.is_some() {
+        // 有过滤：LIKE 占位 $2，LIMIT/OFFSET 顺延 $3/$4。
+        (" AND UPPER(d.name) LIKE UPPER('%'||$2||'%')", 3, 4)
+    } else {
+        ("", 2, 3)
+    };
+    let count_sql = format!(
+        "SELECT count(*) FROM infra_flow_instance i
+         LEFT JOIN infra_flow_definition d ON d.id=i.definition_id AND d.tenant_id=i.tenant_id
+         WHERE i.tenant_id=$1 AND i.deleted=0{definition_clause}"
+    );
+    let total: i64 = {
+        let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+        query = query.bind(tenant.id());
+        if let Some(name) = definition {
+            query = query.bind(name);
+        }
+        query
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|_| AppError::internal("failed to count flow instances"))?
+    };
+    let list_sql = format!(
         "SELECT to_jsonb(i) || jsonb_build_object(
              'definitionName', d.name,
              'currentStepName', COALESCE(
@@ -104,15 +125,22 @@ async fn page(
          ) - 'tenant_id' - 'deleted' - 'definition_snapshot' - 'context'
          FROM infra_flow_instance i
          LEFT JOIN infra_flow_definition d ON d.id=i.definition_id AND d.tenant_id=i.tenant_id
-         WHERE i.tenant_id=$1 AND i.deleted=0
-         ORDER BY i.id DESC LIMIT $2 OFFSET $3",
-    )
-    .bind(tenant.id())
-    .bind(ps)
-    .bind((pn - 1) * ps)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|_| AppError::internal("failed to list flow instances"))?;
+         WHERE i.tenant_id=$1 AND i.deleted=0{definition_clause}
+         ORDER BY i.id DESC LIMIT ${limit} OFFSET ${offset}",
+    );
+    let list = {
+        let mut query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(list_sql));
+        query = query.bind(tenant.id());
+        if let Some(name) = definition {
+            query = query.bind(name);
+        }
+        query
+            .bind(ps)
+            .bind((pn - 1) * ps)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(|_| AppError::internal("failed to list flow instances"))?
+    };
     Ok(Json(ApiResponse::new(Page { list, total })))
 }
 

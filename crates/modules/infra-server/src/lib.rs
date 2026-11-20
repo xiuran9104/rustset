@@ -86,6 +86,9 @@ pub struct QueryParams {
     page_no: Option<i64>,
     #[serde(default, rename = "pageSize")]
     page_size: Option<i64>,
+    /// flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。
+    #[serde(default, rename = "definitionName")]
+    definition_name: Option<String>,
 }
 
 #[derive(Clone, Copy)]

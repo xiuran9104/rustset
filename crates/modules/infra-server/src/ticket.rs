@@ -901,13 +901,10 @@ async fn insert_delivered_ledger_row(
         let policy_id = sqlx::query_scalar::<_, i64>(
             "INSERT INTO infra_network_policy
              (id, application_id, status, firewall_name,
-              destination_organization, destination_project,
-              source_organization, source_project,
               source_security_zone, source_ip, destination_security_zone, destination_ip,
               service_port, traffic_direction, action, applicant, application_date,
               creator, updater, tenant_id)
              VALUES (nextval('infra_network_policy_seq'), $1, 0, $2,
-                     '', '', '', '',
                      $3, $4, $5, $6,
                      $7, $8, 'allow', $9, $10::text::date,
                      $11, $11, $12)

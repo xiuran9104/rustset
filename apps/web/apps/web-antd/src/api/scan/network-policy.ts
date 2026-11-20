@@ -12,10 +12,6 @@ export interface NetworkPolicy {
   application_id?: number;
   status?: number;
   firewall_name: string;
-  destination_organization: string;
-  destination_project: string;
-  source_organization: string;
-  source_project: string;
   source_security_zone: string;
   source_ip: string;
   destination_security_zone: string;

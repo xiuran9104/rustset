@@ -115,6 +115,19 @@ async fn execute_step_inner(
             }
             result
         }
+        // http 独立节点：config 形状与 http_request 动作 params 一致
+        // （method/url/headers/body/timeoutSeconds/successStatus 平铺在
+        // config.params 下）；无 params 包裹时整个 config 即参数。
+        // 参数同样先做变量插值（textarea_with_vars 的 {{payload.x}} 生效），
+        // SSRF 校验在插值后的 URL 上照常执行。
+        "http" => {
+            let params = super::variables::interpolate_value(
+                config.get("params").unwrap_or(&config),
+                &payload,
+                &context,
+            );
+            http_request(state, instance_id, &params).await
+        }
         // auto 节点：按 action 分发（原有逻辑）。
         // 参数先做 Value 级变量插值（Windmill 风格：任何动作参数都可引用
         // payload/context，http_request 的 URL/body、start_flow 的 payload 等
@@ -806,7 +819,8 @@ async fn http_request(
     }))
 }
 
-/// 解析 successStatus：数字 / 数组 / 缺省（None = 2xx 语义）。
+/// 解析 successStatus：数字 / 数组 / 逗号分隔字符串（HTTP 节点 text 控件，
+/// 如 "200,204"）/ 缺省（None = 2xx 语义）。非法片段整体回退 2xx。
 fn parse_success_statuses(value: Option<&Value>) -> Option<Vec<u16>> {
     match value {
         None | Some(Value::Null) => None,
@@ -818,6 +832,13 @@ fn parse_success_statuses(value: Option<&Value>) -> Option<Vec<u16>> {
                 .map(|n| n as u16)
                 .collect(),
         ),
+        Some(Value::String(spec)) => {
+            let parsed: Option<Vec<u16>> = spec
+                .split([',', '，'])
+                .map(|part| part.trim().parse::<u16>().ok())
+                .collect();
+            parsed.filter(|list| !list.is_empty())
+        }
         Some(_) => None,
     }
 }
@@ -864,6 +885,19 @@ mod http_request_tests {
         assert!(!status_matches(302, &list));
         assert_eq!(fmt_statuses(&list), "200/204");
         assert_eq!(fmt_statuses(&None), "2xx");
+    }
+
+    #[test]
+    fn comma_separated_string_form_matches_list() {
+        // HTTP 节点 successStatus 是 text 控件："200,204" 等价 [200,204]。
+        let list = parse_success_statuses(Some(&serde_json::json!("200,204")));
+        assert!(status_matches(200, &list));
+        assert!(status_matches(204, &list));
+        assert!(!status_matches(302, &list));
+        assert_eq!(fmt_statuses(&list), "200/204");
+        // 非法/空片段回退 2xx 语义
+        assert_eq!(parse_success_statuses(Some(&serde_json::json!("2xx"))), None);
+        assert_eq!(parse_success_statuses(Some(&serde_json::json!(""))), None);
     }
 }
 

@@ -3,6 +3,7 @@ import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { NetworkPolicy } from '#/api/scan/network-policy';
 
 import { onActivated, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 import { downloadFileFromBlobPart } from '@vben/utils';
@@ -29,20 +30,17 @@ const defaultForm = () => ({
   application_id: undefined as number | undefined,
   delivery_date: '',
   destination_ip: '',
-  destination_organization: '',
-  destination_project: '',
   destination_security_zone: '',
   firewall_name: '',
   implementer: '',
   implementation_date: '',
   service_port: '',
   source_ip: '',
-  source_organization: '',
-  source_project: '',
   source_security_zone: '',
   traffic_direction: '正向',
 });
 
+const router = useRouter();
 const applications = ref<any[]>([]);
 async function loadApplications() {
   applications.value = (await getBusinessApplicationList()) as any;
@@ -70,8 +68,6 @@ async function queryPolicies(
       item.firewall_name,
       item.source_ip,
       item.destination_ip,
-      item.source_organization,
-      item.destination_organization,
       item.applicant,
     ]
       .filter(Boolean)
@@ -91,7 +87,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
         component: 'Input',
         componentProps: {
           allowClear: true,
-          placeholder: '搜索防火墙/IP/单位/申请人',
+          placeholder: '搜索防火墙/IP/申请人',
         },
         fieldName: 'keyword',
         label: '关键字',
@@ -100,29 +96,29 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
-      { type: 'seq', title: '序号', width: 50, fixed: 'left' },
-      { field: 'application_id', title: '归属应用', width: 130, slots: { default: 'application' } },
-      { field: 'firewall_name', title: '防火墙', width: 110, fixed: 'left' },
-      { field: 'source_ip', title: '源IP', width: 130, slots: { default: 'sourceIp' } },
-      { field: 'source_organization', title: '源单位', width: 140, showOverflow: true },
-      { field: 'destination_ip', title: '目的IP', width: 130, slots: { default: 'destIp' } },
-      { field: 'destination_organization', title: '目的单位', width: 140, showOverflow: true },
-      { field: 'service_port', title: '服务端口', width: 100 },
-      { field: 'high_risk_count', title: '高风险预警', width: 105, slots: { default: 'riskCount' } },
-      { field: 'traffic_direction', title: '流量方向', width: 85 },
-      { field: 'action', title: '动作', width: 75, slots: { default: 'action' } },
-      { field: 'applicant', title: '申请人', width: 85 },
-      { field: 'application_date', title: '申请日期', width: 105 },
-      { field: 'implementer', title: '开通人', width: 85 },
-      { field: 'implementation_date', title: '开通日期', width: 105 },
-      { field: 'delivery_date', title: '交付日期', width: 105 },
+      { type: 'seq', title: '序号', width: 50 },
+      { field: 'application_id', title: '归属应用', minWidth: 110, slots: { default: 'application' } },
+      { field: 'firewall_name', title: '防火墙', minWidth: 100 },
+      { field: 'source_security_zone', title: '源域', minWidth: 90 },
+      { field: 'source_ip', title: '源IP', width: 130 },
+      { field: 'destination_security_zone', title: '目的域', minWidth: 90 },
+      { field: 'destination_ip', title: '目的IP', width: 130 },
+      { field: 'service_port', title: '服务端口', width: 90 },
+      { field: 'high_risk_count', title: '高风险预警', width: 95, slots: { default: 'riskCount' } },
+      { field: 'traffic_direction', title: '流量方向', width: 75 },
+      { field: 'action', title: '动作', width: 75, slots: { default: 'allow-tag' } },
+      { field: 'applicant', title: '申请人', width: 80 },
+      { field: 'application_date', title: '申请日期', width: 100 },
+      { field: 'implementer', title: '开通人', width: 80 },
+      { field: 'implementation_date', title: '开通日期', width: 100 },
+      { field: 'delivery_date', title: '交付日期', width: 100 },
       { field: 'status', title: '状态', width: 80, slots: { default: 'status' } },
       {
         field: 'action-bar',
         title: '操作',
-        width: 170,
+        width: 220,
         fixed: 'right',
-        slots: { default: 'action' },
+        slots: { default: 'action-bar' },
       },
     ],
     height: 'auto',
@@ -211,11 +207,12 @@ async function handleDelete(row: NetworkPolicy) {
   message.success('删除成功');
   gridApi.query();
 }
-async function toggleArchive(row: NetworkPolicy) {
-  const next = (row.status ?? 0) === 0 ? 1 : 0;
-  await updateNetworkPolicy(row.id!, { ...row, status: next } as any);
-  message.success(next === 1 ? '已归档（记录保留）' : '已恢复在用');
-  gridApi.query();
+/** 闭环入口：从台账行发起该策略的变更申请（跳网络策略工单页并预填）。 */
+function openTicket(row: NetworkPolicy) {
+  router.push({
+    path: '/network-ticket',
+    query: { fromPolicy: String(row.id) },
+  });
 }
 </script>
 
@@ -278,18 +275,6 @@ async function toggleArchive(row: NetworkPolicy) {
         </a-space>
       </template>
       <template #application="{ row }">{{ applicationName(row.application_id) }}</template>
-      <template #sourceIp="{ row }">
-        <div style="font-size: 12px; color: var(--ant-color-text-secondary)">
-          {{ row.source_security_zone }}
-        </div>
-        {{ row.source_ip }}
-      </template>
-      <template #destIp="{ row }">
-        <div style="font-size: 12px; color: var(--ant-color-text-secondary)">
-          {{ row.destination_security_zone }}
-        </div>
-        {{ row.destination_ip }}
-      </template>
       <template #riskCount="{ row }">
         <a-badge
           v-if="row.high_risk_count"
@@ -298,7 +283,7 @@ async function toggleArchive(row: NetworkPolicy) {
         />
         <span v-else style="color: var(--ant-color-text-tertiary)">无</span>
       </template>
-      <template #action="{ row }">
+      <template #allow-tag="{ row }">
         <a-tag :color="row.action === 'allow' ? 'green' : 'red'">
           {{ row.action === 'allow' ? '允许' : '拒绝' }}
         </a-tag>
@@ -312,18 +297,17 @@ async function toggleArchive(row: NetworkPolicy) {
         <TableAction
           :actions="[
             {
+              label: '工单',
+              type: 'link',
+              auth: ['infra:resource-ticket:create'],
+              onClick: openTicket.bind(null, row),
+            },
+            {
               label: '编辑',
               type: 'link',
               icon: ACTION_ICON.EDIT,
               auth: ['infra:network-policy:update'],
               onClick: openEdit.bind(null, row),
-            },
-            {
-              label: (row.status ?? 0) === 0 ? '归档' : '恢复',
-              type: 'link',
-              icon: ACTION_ICON.EDIT,
-              auth: ['infra:network-policy:update'],
-              onClick: toggleArchive.bind(null, row),
             },
             {
               label: '删除',
@@ -387,26 +371,6 @@ async function toggleArchive(row: NetworkPolicy) {
           <a-col :span="8">
             <a-form-item label="服务端口" required extra="保存后自动匹配高风险端口并生成租户风险预警">
               <a-input v-model:value="form.service_port" placeholder="如 22,443、8080-8090、tcp/3389" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item label="源端IP所属单位" required>
-              <a-input v-model:value="form.source_organization" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item label="源端IP所属项目" required>
-              <a-input v-model:value="form.source_project" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item label="目的IP所属单位" required>
-              <a-input v-model:value="form.destination_organization" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item label="目的IP所属项目" required>
-              <a-input v-model:value="form.destination_project" />
             </a-form-item>
           </a-col>
         </a-row>

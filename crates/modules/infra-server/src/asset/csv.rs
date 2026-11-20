@@ -64,10 +64,6 @@ const ASSET_COLUMNS: &[&str] = &[
 ];
 const POLICY_COLUMNS: &[&str] = &[
     "firewall_name",
-    "destination_organization",
-    "destination_project",
-    "source_organization",
-    "source_project",
     "source_security_zone",
     "source_ip",
     "destination_security_zone",
@@ -238,7 +234,7 @@ fn payload(spec: TableSpec, headers: &[String], row: &[String]) -> Result<Value,
     let required = if spec.table == ASSET.table {
         &ASSET_COLUMNS[..2]
     } else {
-        &POLICY_COLUMNS[..14]
+        &POLICY_COLUMNS[..10]
     };
     for key in required {
         if result
@@ -305,7 +301,7 @@ async fn import_bytes(
     let required = if spec.table == ASSET.table {
         &ASSET_COLUMNS[..2]
     } else {
-        &POLICY_COLUMNS[..14]
+        &POLICY_COLUMNS[..10]
     };
     for key in required {
         if !table.headers.iter().any(|header| header == key) {

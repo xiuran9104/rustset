@@ -239,7 +239,8 @@ mod tests {
                 &b,
                 QueryParams {
                     page_no: None,
-                    page_size: None
+                    page_size: None,
+                    definition_name: None
                 }
             )
             .await
