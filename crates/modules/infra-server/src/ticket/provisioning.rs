@@ -368,6 +368,7 @@ pub(crate) async fn run(
     let workspace_name = format!("ticket-{id}");
     let workspace = executor
         .ensure_workspace(&workspace_name)
+        .await
         .map_err(AppError::bad_request)?;
     let mut effective = Map::new();
     effective.insert("configId".into(), json!(config_id));
@@ -390,12 +391,15 @@ pub(crate) async fn run(
     ticket["cloudCategory"] = json!(cloud_category);
     ticket["cloudRegion"] = json!(region);
     ticket["ecsType"] = spec.get("ecs_type").cloned().unwrap_or(Value::Null);
-    TofuExecutor::write_file(&workspace, "main.tf", &main_tf).map_err(AppError::bad_request)?;
+    TofuExecutor::write_file(&workspace, "main.tf", &main_tf)
+        .await
+        .map_err(AppError::bad_request)?;
     TofuExecutor::write_file(
         &workspace,
         "terraform.tfvars.json",
         &render_tfvars(&spec, &region),
     )
+    .await
     .map_err(AppError::bad_request)?;
 
     let mut log = String::new();

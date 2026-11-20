@@ -100,6 +100,8 @@ pub(super) async fn postgresql(
 }
 
 pub(super) async fn rust_service(State(state): State<InfraState>) -> Json<ApiResponse<Value>> {
+    // procfs 是内存文件系统（微秒级读取），不值得为此引入 tokio::fs/
+    // spawn_blocking 的调度开销。
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     let value_kb = |name: &str| {
         status

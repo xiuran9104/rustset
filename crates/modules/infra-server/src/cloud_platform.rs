@@ -351,14 +351,17 @@ async fn config_test_connection(
     let executor = rustset_framework_tofu::TofuExecutor::from_env();
     let workspace = executor
         .ensure_workspace(&format!("connection-{id}-{}", uuid::Uuid::new_v4()))
+        .await
         .map_err(AppError::bad_request)?;
     rustset_framework_tofu::TofuExecutor::write_file(&workspace, "main.tf", &template)
+        .await
         .map_err(AppError::bad_request)?;
     rustset_framework_tofu::TofuExecutor::write_file(
         &workspace,
         "probe.auto.tfvars.json",
         &json!({"region": target.region}).to_string(),
     )
+    .await
     .map_err(AppError::bad_request)?;
     let init = executor.init(&workspace).await;
     let (success, message) = if init.success {
@@ -383,7 +386,8 @@ async fn config_test_connection(
     sqlx::query("UPDATE infra_cloud_provider_config SET last_test_time=$2::timestamp, last_test_result=$3, update_time=now() WHERE id=$1 AND tenant_id=$4 AND deleted=0")
         .bind(id).bind(&now).bind(message).bind(tenant.id()).execute(&state.pool).await.map_err(|_| AppError::internal("failed to save connection test"))?;
     // A probe never manages resources; only its uniquely created temporary files.
-    let _ = std::fs::remove_dir_all(&workspace);
+    // tokio::fs：provider 目录树可达数十 MB，同步删除会阻塞 worker。
+    let _ = tokio::fs::remove_dir_all(&workspace).await;
     Ok(Json(ApiResponse::new(
         json!({"success": success, "message": message, "testedAt": now}),
     )))

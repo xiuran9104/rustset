@@ -81,14 +81,14 @@ impl TofuExecutor {
     /// the OS temp dir because the workspace root may not exist yet and a
     /// failed -chdir would masquerade as a missing binary.
     pub async fn available(&self) -> bool {
-        std::fs::create_dir_all(&self.workspace_root).ok();
+        tokio::fs::create_dir_all(&self.workspace_root).await.ok();
         self.run(&["version"], &[], &self.workspace_root)
             .await
             .success
     }
 
     /// Create (reuse) an isolated workspace directory for a request.
-    pub fn ensure_workspace(&self, name: &str) -> Result<PathBuf, String> {
+    pub async fn ensure_workspace(&self, name: &str) -> Result<PathBuf, String> {
         let safe: String = name
             .chars()
             .map(|c| {
@@ -103,17 +103,25 @@ impl TofuExecutor {
             return Err("workspace name must contain alphanumeric characters".into());
         }
         let path = self.workspace_root.join(safe);
-        std::fs::create_dir_all(&path).map_err(|error| format!("create workspace: {error}"))?;
+        tokio::fs::create_dir_all(&path)
+            .await
+            .map_err(|error| format!("create workspace: {error}"))?;
         Ok(path)
     }
 
-    pub fn write_file(workspace: &Path, name: &str, content: &str) -> Result<(), String> {
-        std::fs::write(workspace.join(name), content)
+    pub async fn write_file(
+        workspace: &Path,
+        name: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        tokio::fs::write(workspace.join(name), content)
+            .await
             .map_err(|error| format!("write {name}: {error}"))
     }
 
-    pub fn read_file(workspace: &Path, name: &str) -> Result<String, String> {
-        std::fs::read_to_string(workspace.join(name))
+    pub async fn read_file(workspace: &Path, name: &str) -> Result<String, String> {
+        tokio::fs::read_to_string(workspace.join(name))
+            .await
             .map_err(|error| format!("read {name}: {error}"))
     }
 

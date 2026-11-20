@@ -76,9 +76,12 @@ async fn templates_validate_against_real_provider_schemas() {
     for provider in ["aliyun", "tencent", "huawei"] {
         let workspace = executor
             .ensure_workspace(&format!("schema-test-{}-{provider}", std::process::id()))
+            .await
             .unwrap();
         let template = render_main_tf(&target(provider), &spec()).unwrap();
-        TofuExecutor::write_file(&workspace, "main.tf", &template).unwrap();
+        TofuExecutor::write_file(&workspace, "main.tf", &template)
+            .await
+            .unwrap();
         let init = executor.init(&workspace).await;
         assert!(init.success, "{provider}: {}", init.combined_log());
         let validate = executor
@@ -90,6 +93,7 @@ async fn templates_validate_against_real_provider_schemas() {
             "main.tf",
             &render_connection_check(&target(provider)).unwrap(),
         )
+        .await
         .unwrap();
         let validate_probe = executor
             .run(&["validate", "-no-color"], &[], &workspace)
