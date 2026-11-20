@@ -457,6 +457,19 @@ pub(crate) async fn approve_core(
     if approved && new_status == "delivered" {
         provisioning::apply_resource_side_effect(s, tenant, &ticket).await;
     }
+    // 防火墙策略撤除：回收工单审批通过后联动（与下发分支对称）。
+    // 策略不会随 valid_until 自动过期，不撤则永久残留；撤除失败/无法
+    // 定位原工单时审计留痕，不阻塞台账流转。
+    if approved && ticket.get("ticketType").and_then(Value::as_str) == Some("reclaim")
+        && ticket.get("resourceType").and_then(Value::as_str) == Some("network")
+    {
+        crate::automation::firewall::revoke_policy_for_reclaim(
+            &s.pool,
+            tenant.id(),
+            id,
+        )
+        .await;
+    }
     Ok((new_status, ticket))
 }
 

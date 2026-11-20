@@ -57,13 +57,8 @@ pub trait FirewallVendor: Send + Sync {
     /// 推送放行策略到专属策略组。
     async fn push_policy(&self, req: &PolicyPushRequest) -> VendorResult;
 
-    #[allow(dead_code)] // 由回收/到期联动调用
-    /// 从策略组撤除指定策略。
+    /// 从策略组撤除指定策略（回收工单审批通过后联动调用）。
     async fn remove_policy(&self, policy_name: &str) -> VendorResult;
-
-    #[allow(dead_code)] // 对账功能调用
-    /// 列出策略组下的策略（对账用）。
-    async fn list_policies(&self) -> Result<Vec<Value>, String>;
 }
 
 /// DryRun 适配器：只记录日志，不实际调用任何设备。
@@ -107,10 +102,6 @@ impl FirewallVendor for DryRunAdapter {
             policy_id: None,
             detail: format!("dry-run 模式：策略 {policy_name} 撤除已记录"),
         }
-    }
-
-    async fn list_policies(&self) -> Result<Vec<Value>, String> {
-        Ok(vec![])
     }
 }
 
@@ -233,20 +224,6 @@ impl FirewallVendor for RestAdapter {
                 policy_id: None,
                 detail: format!("撤除失败：网络错误 {e}"),
             },
-        }
-    }
-
-    async fn list_policies(&self) -> Result<Vec<Value>, String> {
-        let url = format!("{}/policies?group={}", self.connection.endpoint, self.connection.policy_group);
-        match self.http.get(&url)
-            .basic_auth(&self.username, Some(&self.password))
-            .send().await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                resp.json::<Vec<Value>>().await.map_err(|e| e.to_string())
-            }
-            Ok(resp) => Err(format!("列表失败：HTTP {}", resp.status())),
-            Err(e) => Err(format!("列表失败：{e}")),
         }
     }
 }
@@ -372,16 +349,6 @@ impl FirewallVendor for HillstoneAdapter {
             },
             Ok(resp) => VendorResult { success: false, policy_id: None, detail: format!("撤除失败：HTTP {}", resp.status()) },
             Err(e) => VendorResult { success: false, policy_id: None, detail: format!("撤除失败：{e}") },
-        }
-    }
-
-    async fn list_policies(&self) -> Result<Vec<Value>, String> {
-        let token = self.ensure_session().await?;
-        let url = format!("{}/api/v1/security-policy?group={}", self.connection.endpoint, self.connection.policy_group);
-        match self.http.get(&url).headers(self.auth_header(&token)).send().await {
-            Ok(resp) if resp.status().is_success() => resp.json::<Vec<Value>>().await.map_err(|e| e.to_string()),
-            Ok(resp) => Err(format!("列表失败：HTTP {}", resp.status())),
-            Err(e) => Err(format!("列表失败：{e}")),
         }
     }
 }

@@ -2,6 +2,7 @@
 
 use rustset_framework_database::{DbPool};
 use serde_json::Value;
+use sqlx::Row;
 use tracing::info;
 
 use super::vendors::{create_adapter, FirewallConnection, PolicyPushRequest};
@@ -83,8 +84,7 @@ pub async fn execute_policy(
     adapter.push_policy(request).await
 }
 
-#[allow(dead_code)] // 回收/到期联动时调用
-/// 撤除策略（回收/到期联动）。
+/// 撤除策略（回收工单审批通过后联动）。
 pub async fn revoke_policy(
     pool: &DbPool,
     tenant_id: i64,
@@ -124,6 +124,110 @@ pub async fn revoke_policy(
 
     let adapter = create_adapter(connection, username, password);
     adapter.remove_policy(policy_name).await
+}
+
+/// 回收工单审批通过后的策略撤除编排。
+///
+/// 策略名以原（申请）工单号生成（`AUTO-T{id}-源地址-端口`），reclaim 工单
+/// 本身不携带 fw 字段——remarks 由 expiry.rs 写入“工单 #{原id}（...）到期…”，
+/// 据此回查原工单重建策略名。任一步无法定位即审计留痕后返回（策略残留
+/// 由人工清理，不阻塞回收工单的台账流转）。
+pub async fn revoke_policy_for_reclaim(
+    pool: &DbPool,
+    tenant_id: i64,
+    reclaim_ticket_id: i64,
+) -> Option<()> {
+    let ticket = sqlx::query(
+        "SELECT remarks, resource_type FROM infra_resource_ticket
+         WHERE id=$1 AND tenant_id=$2 AND deleted=0",
+    )
+    .bind(reclaim_ticket_id)
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    let remarks = ticket
+        .get::<Option<String>, _>("remarks")
+        .unwrap_or_default();
+    let Some(original_id) = parse_original_ticket_id(&remarks) else {
+        info!(reclaim = reclaim_ticket_id, "回收工单 remarks 无原工单号，跳过策略撤除");
+        return None;
+    };
+    let original = sqlx::query(
+        "SELECT fw_source_address, fw_dest_port FROM infra_resource_ticket
+         WHERE id=$1 AND tenant_id=$2 AND deleted=0",
+    )
+    .bind(original_id)
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    let source = original
+        .get::<Option<String>, _>("fw_source_address")
+        .unwrap_or_default();
+    let port = original
+        .get::<Option<String>, _>("fw_dest_port")
+        .unwrap_or_default();
+    if source.is_empty() || port.is_empty() {
+        info!(original = original_id, "原工单缺少 fw 字段，跳过策略撤除");
+        return None;
+    }
+    let policy_name = generate_policy_name(original_id, &source, &port);
+    let decision = super::decide(pool, tenant_id, "firewall_provision").await;
+    let config = match decision {
+        super::AutomationDecision::Auto(config) => config,
+        _ => {
+            info!(policy = %policy_name, "自动化开关关闭或熔断，策略撤除转人工");
+            return None;
+        }
+    };
+    let result = revoke_policy(
+        pool,
+        tenant_id,
+        config.scope_config.as_deref().unwrap_or(""),
+        &policy_name,
+    )
+    .await;
+    super::audit(
+        pool,
+        tenant_id,
+        "firewall_provision",
+        Some(reclaim_ticket_id),
+        "auto_revoke",
+        if result.success { "executed" } else { "failed" },
+        &format!("策略 {policy_name}：{}", result.detail),
+        None,
+    )
+    .await;
+    info!(policy = %policy_name, success = result.success, "回收联动策略撤除完成");
+    Some(())
+}
+
+/// 从 expiry.rs 写入的 remarks（“工单 #{id}（…）到期…”）解析原工单号。
+fn parse_original_ticket_id(remarks: &str) -> Option<i64> {
+    let start = remarks.find("工单 #")? + "工单 #".len();
+    let rest = &remarks[start..];
+    let end = rest.find('（').unwrap_or(rest.len());
+    rest[..end].trim().parse::<i64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_original_ticket_id;
+
+    #[test]
+    fn parses_expiry_remarks_original_id() {
+        let remarks = "工单 #42（OA-Web）于 2026-11-20T00:00 到期未续期，系统自动生成回收工单，审批通过后将销毁对应资源。";
+        assert_eq!(parse_original_ticket_id(remarks), Some(42));
+    }
+
+    #[test]
+    fn rejects_unrelated_remarks() {
+        assert_eq!(parse_original_ticket_id("人工创建的回收工单"), None);
+        assert_eq!(parse_original_ticket_id("工单 #abc（x）"), None);
+    }
 }
 
 /// 连接测试。

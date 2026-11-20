@@ -10,16 +10,8 @@ use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct AutomationConfig {
-    #[allow(dead_code)] // 审计和配置页面读取
-    pub automation_type: String,
     pub enabled: bool,
-    #[allow(dead_code)] // 凭据引用由 firewall 模块直接查表
-    pub credential_ref: Option<i64>,
     pub scope_config: Option<String>,
-    #[allow(dead_code)] // 熔断状态由 SQL 直接更新
-    pub circuit_breaker_threshold: i32,
-    #[allow(dead_code)] // 同上
-    pub circuit_breaker_count: i32,
     pub circuit_breaker_tripped: bool,
 }
 
@@ -41,9 +33,8 @@ pub async fn load_config(
     tenant_id: i64,
     automation_type: &str,
 ) -> Option<AutomationConfig> {
-    let row = sqlx::query_as::<_, (i16, Option<i64>, Option<String>, i32, i32, i16)>(
-        "SELECT enabled, credential_ref, scope_config,
-                circuit_breaker_threshold, circuit_breaker_count, circuit_breaker_tripped
+    let row = sqlx::query_as::<_, (i16, Option<String>, i16)>(
+        "SELECT enabled, scope_config, circuit_breaker_tripped
          FROM infra_automation_config
          WHERE tenant_id=$1 AND automation_type=$2 AND deleted=0",
     )
@@ -54,14 +45,10 @@ pub async fn load_config(
     .ok()
     .flatten()?;
 
-    let (enabled, credential_ref, scope_config, threshold, count, tripped) = row;
+    let (enabled, scope_config, tripped) = row;
     Some(AutomationConfig {
-        automation_type: automation_type.to_string(),
         enabled: enabled != 0,
-        credential_ref,
         scope_config,
-        circuit_breaker_threshold: threshold,
-        circuit_breaker_count: count,
         circuit_breaker_tripped: tripped != 0,
     })
 }
