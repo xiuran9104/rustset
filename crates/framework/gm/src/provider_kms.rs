@@ -64,6 +64,8 @@ pub enum SdfError {
     InvalidKeyLength(usize),
     /// 底层 SM4 运算失败。
     Crypt(String),
+    /// 内部状态锁中毒（持锁线程 panic 后的防御性错误，不应致命）。
+    Poisoned(String),
 }
 
 impl std::fmt::Display for SdfError {
@@ -72,6 +74,7 @@ impl std::fmt::Display for SdfError {
             Self::InvalidHandle(handle) => write!(f, "SDF: invalid key handle {handle}"),
             Self::InvalidKeyLength(len) => write!(f, "SDF: key length {len} != 16"),
             Self::Crypt(message) => write!(f, "SDF: {message}"),
+            Self::Poisoned(message) => write!(f, "SDF: state lock poisoned: {message}"),
         }
     }
 }
@@ -85,7 +88,10 @@ impl SdfSimProvider {
 
     /// SDF_ImportKey：导入明文密钥，返回句柄（密钥此后按句柄引用）。
     pub fn import_key(&self, key: &[u8; 16]) -> Result<SdfHandle, SdfError> {
-        let mut state = self.inner.lock().expect("sdf state lock");
+        let mut state = self
+            .inner
+            .lock()
+            .map_err(|_| SdfError::Poisoned("import_key".into()))?;
         state.next_handle += 1;
         let handle = state.next_handle;
         state.handles.insert(handle, *key);
@@ -94,7 +100,10 @@ impl SdfSimProvider {
 
     /// SDF_DestroyKey：销毁句柄（后续使用报 InvalidHandle）。
     pub fn destroy_key(&self, handle: SdfHandle) -> Result<(), SdfError> {
-        let mut state = self.inner.lock().expect("sdf state lock");
+        let mut state = self
+            .inner
+            .lock()
+            .map_err(|_| SdfError::Poisoned("destroy_key".into()))?;
         state
             .handles
             .remove(&handle)
@@ -113,7 +122,10 @@ impl SdfSimProvider {
         let key_string = self.handle_key_string(handle)?;
         let cipher = crate::sm4_seal(&String::from_utf8_lossy(plain), &key_string)
             .map_err(|error| SdfError::Crypt(error.0))?;
-        let mut state = self.inner.lock().expect("sdf state lock");
+        let mut state = self
+            .inner
+            .lock()
+            .map_err(|_| SdfError::Poisoned("encrypt_by_handle".into()))?;
         state.encrypt_calls += 1;
         Ok(cipher.into_bytes())
     }
@@ -128,19 +140,29 @@ impl SdfSimProvider {
         let key_string = self.handle_key_string(handle)?;
         let opened = crate::sm4_open(&String::from_utf8_lossy(cipher), &key_string)
             .map_err(|error| SdfError::Crypt(error.0))?;
-        let mut state = self.inner.lock().expect("sdf state lock");
+        let mut state = self
+            .inner
+            .lock()
+            .map_err(|_| SdfError::Poisoned("decrypt_by_handle".into()))?;
         state.decrypt_calls += 1;
         Ok(opened.into_bytes())
     }
 
-    /// 审计计数快照（密评材料）。
+    /// 审计计数快照（密评材料）。锁中毒时返回零计数快照（审计为非关键
+    /// 路径，不值得 panic 整个进程；计数丢失可接受）。
     pub fn audit_counters(&self) -> (u64, u64, u64) {
-        let state = self.inner.lock().expect("sdf state lock");
-        (state.encrypt_calls, state.decrypt_calls, state.random_calls)
+        if let Ok(state) = self.inner.lock() {
+            (state.encrypt_calls, state.decrypt_calls, state.random_calls)
+        } else {
+            (0, 0, 0)
+        }
     }
 
     fn handle_key_string(&self, handle: SdfHandle) -> Result<String, SdfError> {
-        let state = self.inner.lock().expect("sdf state lock");
+        let state = self
+            .inner
+            .lock()
+            .map_err(|_| SdfError::Poisoned("handle_key_string".into()))?;
         let key = state
             .handles
             .get(&handle)
@@ -152,8 +174,11 @@ impl SdfSimProvider {
 impl RandomProvider for SdfSimProvider {
     fn fill_random(&self, buffer: &mut [u8]) {
         {
-            let mut state = self.inner.lock().expect("sdf state lock");
-            state.random_calls += 1;
+            // trait 签名无法返回错误：锁只护计数，中毒仅丢一次计数，
+            // 随机数本身照常生成。
+            if let Ok(mut state) = self.inner.lock() {
+                state.random_calls += 1;
+            }
         }
         crate::provider::SoftwareProviders.fill_random(buffer);
     }
