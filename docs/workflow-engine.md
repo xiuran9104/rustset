@@ -46,7 +46,8 @@
 - **顺序步骤 + 条件跳过**：按 index 依次执行；每个步骤可带
   `condition: {field, op, value}`（对 payload 求值，先 payload 后 context，
   支持 eq/ne/gt/gte/lt/lte/in/exists/not_exists，数字/字符串宽容比较），
-  为假 → `skipped`。表结构已预留 `next_steps`，v2 可升级 DAG。
+  为假 → `skipped`。DAG 多出口已落地（0063，字段名 `next`，见上
+  「V2 新增」），命中选路后非命中分支的步骤自动置 skipped。
 - **并发控制**：实例级 advisory lock（`rustset:flow:{id}`），API 动作与
   runner 推进互斥。
 
@@ -59,35 +60,75 @@
 | `auto` | 自动动作 | `action` + `params`；失败退避重试（5/10/20s，3 次后 failed），可人工重试 |
 | `notification` | 站内信 | `assignee`、`templateCode`（默认 flow_step_todo） |
 | `ticket_wait` | 等待工单终态 | `ticketId`（或运行时从 context/biz_id 解析，create_ticket 会自动落关联）；30s 轮询 |
+| `llm` | AI 处理（提示词→LLM） | `modelId`、`systemPrompt`/`userPrompt`（插值）、`temperature`/`maxTokens`、`outputFormat`（text/json）、`outputKey`；经 AiModelFactory 调用，输出写实例 context（ai_nodes.rs） |
+| `knowledge` | 知识检索（RAG） | `knowledgeIds`、`query`（插值）、`topK`、`outputKey`；复用 knowledge::retrieve（ai_nodes.rs） |
+| `agent` | AI Agent（工具循环） | `modelId`、`systemPrompt`/`userPrompt`（插值）、`toolIds`、`maxIterations`、`outputKey`；复用 Agent 工具执行（ai_nodes.rs） |
 
-**自动动作 v1**：`firewall_push`（payload 带 fw* 字段；走自动化开关/熔断/
-审计，action=flow_auto_push；开关关闭=跳过不失败，熔断=重试）、`trigger_scan`
-（params: name/target/ports/taskKind/policy，复用任务队列幂等键 flow:{id}）、
-`create_ticket`（params=工单字段，自动关联实例 biz）、`set_context`
-（params: key + value/fromPayloadField，写实例 context 供后续条件引用）。
-**`check_risk_port`**（高危端口检测前置，params: port/sourcePort/protocol——
-支持插值与 `443`/`8000-8010`/`80,443` 端口描述；与
-`infra_high_risk_port_rule` 启用规则求区间交集，协议 any 通配，结果写
-context：`risk_port_hit`/`risk_level`/`risk_port_rules`/`risk_ports`；
-网络策略申请流程用作主管审批前的检测与会签触发条件）。
+合法类型共 8 种（engine.rs `valid_types`：approval/manual/auto/
+notification/ticket_wait/llm/knowledge/agent）。AI 三类节点与 auto 同路径
+推进与退避重试，节点字段清单经 `GET /infra/flow-node-types` 下发给画布
+编辑器（definition.rs）。
+
+**自动动作注册表**（12 个，actions.rs `ACTIONS`；失败统一退避重试
+5/10/20s，3 次后 failed，可人工重试）：
+
+- `firewall_push`：payload 带 fw* 字段；走自动化开关/熔断/审计
+  （action=flow_auto_push），开关关闭=跳过不失败，熔断=重试。
+- `trigger_scan`：params: name/target/ports/taskKind/policy，复用任务
+  队列幂等键 flow:{id}。
+- `create_ticket`：params=工单字段，自动关联实例 biz。
+- `set_context`：params: key + value/fromPayloadField，写实例 context
+  供后续条件引用。
+- `check_risk_port`：高危端口检测前置，params: port/sourcePort/protocol
+  ——支持插值与 `443`/`8000-8010`/`80,443` 端口描述；与
+  `infra_high_risk_port_rule` 启用规则求区间交集，协议 any 通配，结果写
+  context：`risk_port_hit`/`risk_level`/`risk_port_rules`/`risk_ports`；
+  网络策略申请流程用作主管审批前的检测与会签触发条件。
+- `register_terminal`：终端入账（0070），MAC/人员/网络域写
+  `infra_terminal` 台账，同 MAC 幂等覆盖；分配 IP 取 assign_ip 步骤
+  备注中的 IPv4，payload `requestedIp` 兜底。
+- `update_terminal`：终端变更（0071），params: macAddress/operation
+  （retire=置 retired；update=非空字段覆盖使用人/部门/IP/期限）；台账
+  只读，一切变更经「终端变更申请流程」审批后到达。
+- `ticket_approve` / `ticket_provision` / `ticket_deliver`：工单链吸收
+  （0063），复用 approve_core（含防火墙自动化）/ provisioning::run
+  （tofu 供应）/ deliver_core；ticketId 直填或从实例 biz_id 解析。
+- `http_request`：HTTP 通用动作（v3），params: method/url/headers/body/
+  timeoutSeconds（1-120s，缺省 30）/successStatus（数字或数组，缺省
+  2xx 全过）；SSRF 防护=仅 http/https + DNS 解析后拒绝
+  loopback/private/link-local 等受保护地址 + 禁 redirect；响应体截断
+  512 字符落 result。
+- `start_flow`：跨实例调用（v3），params: definitionId|definitionName/
+  payload/wait；wait=true（默认 false，fire-and-forget）时步骤保持
+  active，result 落 childInstanceId，由 runner 轮询子实例终态回写。
 
 ## 推进
 
 - **API 动作**：审批通过/拒绝、人工完成 → `engine::advance` 就地推进
   （跳过条件、执行 auto/notification，直到等待外部输入）。
-- **后台 runner**（5s 轮询）：审批/人工步骤超时处理、auto 重试到期重执行、
-  ticket_wait 轮询工单状态。
+- **后台 runner**（5s 轮询，runner.rs）：审批/人工步骤超时处理、auto 重试
+  到期重执行、ticket_wait 轮询工单状态；另有两类兜底——
+  `handle_pending_instances`（扫描 running 实例中仍有 pending 步骤的，
+  如事件触发创建后未推进，调 advance 激活首个步骤，5s 轮询内自动补推）与
+  `handle_flow_waits`（start_flow wait 模式子实例终态轮询：active auto
+  步骤 result 含 mode=wait + childInstanceId，30s 间隔查子实例状态，
+  completed→done、failed/cancelled→failed 并推进父实例，未终态顺延 30s）。
 - 通知：激活审批/人工步骤与超时升级直写 `system_notify_message`
   （模板 `flow_step_todo` / `flow_step_timeout`，迁移 0062 种子）。
 
 ## REST（权限码经 authorization.rs 强制）
 
 - 定义：`/infra/flow-definition/page|get|create|update|delete`
-  （`infra:flow-definition:query|create|update|delete`；删除被运行中实例阻止）
+  （`infra:flow-definition:query|create|update|delete`；删除被运行中实例阻止）；
+  另有 `GET /infra/flow-definition/get-by-name`（query，按名取定义）、
+  `POST /infra/flow-definition/import-bpmn`（create，BPMN XML→steps 草稿，
+  v3）、`GET /infra/flow-node-types`（query，画布节点字段清单）
 - 实例：`/infra/flow-instance/page|get|todo|create|cancel`
   （query/start/operate）与
   `/infra/flow-instance/{id}/step/{stepKey}/approve|reject|complete|retry`
-  （operate；操作人必须命中 assignee，拒绝必填原因）
+  （operate；操作人必须命中 assignee，拒绝必填原因）及
+  `/infra/flow-instance/{id}/step/{stepKey}/add-approver`（operate；
+  动态加签——仅会签 multi=all 的审批步骤，v3）
 - `todo` 返回当前用户（角色/用户 id/用户名）命中的 active 审批与人工步骤。
 
 ## 菜单与示例
@@ -102,7 +143,12 @@ context：`risk_port_hit`/`risk_level`/`risk_port_rules`/`risk_ports`；
 条件步骤按 riskLevel 激活/跳过 → auto（firewall dry_run 落审计）→ 通知 →
 人工确认 → completed；负例：拒绝→failed、取消、超时 auto_reject、重试。
 
-## v1 不做
+## v3 现状
 
-画布编辑器、DAG 跳转、会签（多人均需通过）、HTTP 通用节点、BPMN 导入、
-现有工单审批链迁移（v2 吸收）。
+v1 规划的「不做」清单已基本落地：画布编辑器（v3 前端）、DAG 跳转与会签
+（0063）、HTTP 通用节点（v3，以 auto 动作 `http_request` 形态落地，含
+SSRF 防护）、BPMN 导入（v3）、现有工单审批链迁移（0068 原生化）。
+
+仍未做：BPMN 网关条件表达式到 `next[].when` 的自动映射（导入出口仅带
+`to`，条件需人工补；parallel/inclusive 网关与子流程元素导入时跳过）、
+HTTP 独立节点类型（现为 auto 动作形态）。
