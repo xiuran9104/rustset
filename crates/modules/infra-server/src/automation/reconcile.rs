@@ -89,16 +89,19 @@ fn policy_name_of(entry: &Value) -> Option<String> {
 
 async fn reconcile_tenant(pool: &DbPool, tenant_id: i64) -> Result<(), String> {
     // 节流：读对账周期与上次对账时间。
-    let (interval_minutes, scope_config): (i32, Option<String>) = sqlx::query_as(
-        "SELECT reconcile_interval_minutes, scope_config FROM infra_automation_config
-         WHERE tenant_id=$1 AND automation_type='firewall_provision' AND deleted=0
-         ORDER BY id DESC LIMIT 1",
-    )
+    let (interval_minutes, scope_config, auto_revoke): (i32, Option<String>, i16) =
+        sqlx::query_as(
+            "SELECT reconcile_interval_minutes, scope_config, auto_revoke_orphans
+             FROM infra_automation_config
+             WHERE tenant_id=$1 AND automation_type='firewall_provision' AND deleted=0
+             ORDER BY id DESC LIMIT 1",
+        )
     .bind(tenant_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| e.to_string())?
-    .ok_or_else(|| "automation config missing".to_string())?;
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "automation config missing".to_string())?;
+    let auto_revoke = auto_revoke != 0;
     let last: Option<chrono::NaiveDateTime> = sqlx::query_scalar(
         "SELECT max(create_time) FROM infra_automation_audit
          WHERE tenant_id=$1 AND automation_type='firewall_provision' AND action='reconcile'",
@@ -166,17 +169,51 @@ async fn reconcile_tenant(pool: &DbPool, tenant_id: i64) -> Result<(), String> {
     }
     orphans.sort();
 
+    // 自动撤除（开关默认关）：仅限工单已终结（rejected/cancelled/expired）
+    // 或已有 auto_revoke=executed 审计的孤儿——delivered 工单的孤儿可能
+    // 是 pre-0075 审计缺失导致的误判，策略可能仍在服务，只告警不撤。
+    let mut revoked: Vec<String> = Vec::new();
+    let mut alert_orphans = orphans.clone();
+    if auto_revoke && !orphans.is_empty() {
+        for name in &orphans {
+            if auto_revoke_allowed(pool, tenant_id, name).await {
+                let result =
+                    super::firewall::revoke_policy(pool, tenant_id, &scope_config, name).await;
+                super::audit(
+                    pool,
+                    tenant_id,
+                    "firewall_provision",
+                    managed_ticket_id(name),
+                    "auto_revoke",
+                    if result.success { "executed" } else { "failed" },
+                    &format!("对账自动撤除：{}", result.detail),
+                    None,
+                    Some(name),
+                )
+                .await;
+                if result.success {
+                    revoked.push(name.clone());
+                }
+            }
+        }
+        alert_orphans.retain(|name| !revoked.contains(name));
+        if !revoked.is_empty() {
+            info!(tenant_id, count = revoked.len(), "对账自动撤除完成");
+        }
+    }
+
     let endpoint = super::firewall::endpoint_of(&scope_config).unwrap_or_default();
     let summary = format!(
-        "期望 {} 条 / 设备 {} 条 / 孤儿 {} 条 / 非托管 {} 条",
+        "期望 {} 条 / 设备 {} 条 / 孤儿 {} 条（自动撤除 {}）/ 非托管 {} 条",
         expected.len(),
         policies.len(),
         orphans.len(),
+        revoked.len(),
         unmanaged
     );
-    if !orphans.is_empty() {
-        let list = orphans.join("、");
-        if let Err(error) = notify_orphans(pool, tenant_id, &endpoint, orphans.len(), &list).await {
+    if !alert_orphans.is_empty() {
+        let list = alert_orphans.join("、");
+        if let Err(error) = notify_orphans(pool, tenant_id, &endpoint, alert_orphans.len(), &list).await {
             tracing::warn!(tenant_id, %error, "reconcile alert notification failed");
         }
     }
@@ -194,6 +231,42 @@ async fn reconcile_tenant(pool: &DbPool, tenant_id: i64) -> Result<(), String> {
     )
     .await;
     Ok(())
+}
+
+/// 自动撤除资格：工单不存在/仍活跃（delivered 等）→ false（只告警）；
+/// 工单已终结（rejected/cancelled/expired）或已有 auto_revoke=executed
+/// 审计 → true（后者为重复撤除，remove_policy 404 容忍、无害）。
+async fn auto_revoke_allowed(pool: &DbPool, tenant_id: i64, policy_name: &str) -> bool {
+    let Some(ticket_id) = managed_ticket_id(policy_name) else {
+        return false;
+    };
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT ticket_status FROM infra_resource_ticket
+         WHERE id=$1 AND tenant_id=$2 AND deleted=0",
+    )
+    .bind(ticket_id)
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    match status.as_deref() {
+        Some("rejected") | Some("cancelled") | Some("expired") => true,
+        _ => {
+            let revoked_before: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM infra_automation_audit
+                 WHERE tenant_id=$1 AND ticket_id=$2 AND action='auto_revoke'
+                   AND result='executed' AND policy_name=$3)",
+            )
+            .bind(tenant_id)
+            .bind(ticket_id)
+            .bind(policy_name)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(false);
+            revoked_before
+        }
+    }
 }
 
 /// 对账孤儿告警：模板渲染直写通知（收件人 = 启用状态的超级管理员），
@@ -296,6 +369,12 @@ mod tests {
             Some("p2".to_string())
         );
         assert_eq!(policy_name_of(&serde_json::json!({"id": 1})), None);
+    }
+
+    #[test]
+    fn auto_revoke_never_targets_unmanaged() {
+        // 无前缀策略即使开关开启也绝不自动撤（防御性断言，锁死语义）。
+        assert_eq!(super::managed_ticket_id("manual-rule"), None);
     }
 
     #[test]

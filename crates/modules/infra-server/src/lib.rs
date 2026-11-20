@@ -2076,7 +2076,7 @@ async fn automation_config_list(
             SELECT id, automation_type, enabled, credential_ref, scope_config,
                    circuit_breaker_threshold, circuit_breaker_count,
                    circuit_breaker_tripped, last_executed_at, last_result,
-                   reconcile_enabled, reconcile_interval_minutes
+                   reconcile_enabled, reconcile_interval_minutes, auto_revoke_orphans
             FROM infra_automation_config WHERE tenant_id=$1 AND deleted=0
             ORDER BY automation_type
          ) c",
@@ -2107,13 +2107,18 @@ async fn automation_config_update(
         .and_then(Value::as_i64)
         .map(|v| i16::from(v != 0));
     let reconcile_interval = payload.get("reconcileIntervalMinutes").and_then(Value::as_i64);
+    let auto_revoke_orphans = payload
+        .get("autoRevokeOrphans")
+        .and_then(Value::as_i64)
+        .map(|v| i16::from(v != 0));
     sqlx::query(
         "UPDATE infra_automation_config
          SET enabled=$2, credential_ref=$3, scope_config=$4,
              reconcile_enabled=coalesce($5, reconcile_enabled),
              reconcile_interval_minutes=coalesce($6, reconcile_interval_minutes),
+             auto_revoke_orphans=coalesce($7, auto_revoke_orphans),
              update_time=now()
-         WHERE id=$1 AND tenant_id=$7 AND deleted=0",
+         WHERE id=$1 AND tenant_id=$8 AND deleted=0",
     )
     .bind(config_id)
     .bind(enabled)
@@ -2121,6 +2126,7 @@ async fn automation_config_update(
     .bind(scope_config)
     .bind(reconcile_enabled)
     .bind(reconcile_interval)
+    .bind(auto_revoke_orphans)
     .bind(tenant.id())
     .execute(&state.pool)
     .await

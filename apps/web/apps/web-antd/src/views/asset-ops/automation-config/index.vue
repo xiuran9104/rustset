@@ -21,6 +21,7 @@ interface AutomationConfig {
   id: number;
   last_executed_at?: string;
   last_result?: string;
+  auto_revoke_orphans?: number;
   reconcile_enabled?: number;
   reconcile_interval_minutes?: number;
   scope_config?: null | string;
@@ -162,6 +163,22 @@ async function toggleReconcile(record: any, checked: boolean) {
     });
     message.success(
       `${typeLabels[record.automation_type] || record.automation_type} 策略对账已${checked ? '开启' : '关闭'}`,
+    );
+    configGridApi.query();
+  } catch {
+    message.error('更新失败');
+  }
+}
+
+/** 自动撤除开关（二期）：开启后对账自动撤除「已终结工单」的托管孤儿。 */
+async function toggleAutoRevoke(record: any, checked: boolean) {
+  try {
+    await requestClient.put('/infra/automation-config/update', {
+      autoRevokeOrphans: checked,
+      id: record.id,
+    });
+    message.success(
+      `${typeLabels[record.automation_type] || record.automation_type} 孤儿自动撤除已${checked ? '开启' : '关闭'}`,
     );
     configGridApi.query();
   } catch {
@@ -311,12 +328,24 @@ function scopeTitle() {
             />
           </template>
           <template #reconcile="{ row }">
-            <a-switch
-              :checked="row.reconcile_enabled === 1"
-              checked-children="开"
-              un-checked-children="关"
-              @change="(v: any) => toggleReconcile(row, v)"
-            />
+            <a-space :size="4">
+              <a-tooltip title="定时比对设备侧策略与台账，发现孤儿告警">
+                <a-switch
+                  :checked="row.reconcile_enabled === 1"
+                  checked-children="告警"
+                  un-checked-children="关"
+                  @change="(v: any) => toggleReconcile(row, v)"
+                />
+              </a-tooltip>
+              <a-tooltip title="自动撤除孤儿（仅限已终结工单的托管策略；默认关）">
+                <a-switch
+                  :checked="row.auto_revoke_orphans === 1"
+                  checked-children="自撤"
+                  un-checked-children="关"
+                  @change="(v: any) => toggleAutoRevoke(row, v)"
+                />
+              </a-tooltip>
+            </a-space>
           </template>
           <template #circuit="{ row }">
             <a-tag v-if="row.circuit_breaker_tripped === 1" color="red">熔断已触发</a-tag>
