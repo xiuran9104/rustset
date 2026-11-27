@@ -5,12 +5,14 @@ import { computed, onActivated, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
-import { message } from 'ant-design-vue';
+import { Card, message } from 'ant-design-vue';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { getCloudPlatformList, getCloudZoneList } from '#/api/scan/cloud-platform';
 import { getBusinessApplicationList } from '#/api/scan/business-application';
 import { getSimpleUserList } from '#/api/system/user';
+import { DeptTreeSelect } from '#/views/system/dept/components';
+import { useDeptTreeFilter } from '../../composables/useDeptTreeFilter';
 import {
   createCloudResource,
   deleteCloudResource,
@@ -188,6 +190,13 @@ async function fetchData() {
   }
 }
 
+/* ---------- 部门树筛选（0081，同用户管理交互：本部门 + 子孙） ---------- */
+const { matchesDept, selectDept } = useDeptTreeFilter();
+async function handleDeptSelect(dept?: any) {
+  await selectDept(dept);
+  gridApi.query();
+}
+
 /* ---------- 表格：台账为只读全量接口，query 内多条件过滤 + 切片分页 ---------- */
 async function queryResources(
   { page }: { page: { currentPage: number; pageSize: number } },
@@ -198,13 +207,14 @@ async function queryResources(
   const keyword = String(formValues?.keyword ?? '')
     .trim()
     .toLowerCase();
-  const rows = keyword
-    ? data.value.filter((row) =>
-        [row.ecs_name, row.cloud_region, row.customer_name, row.ip_address]
-          .filter(Boolean)
-          .some((value) => String(value).toLowerCase().includes(keyword)),
-      )
-    : data.value;
+  // 行经 compat 转下划线键：部门字段为 dept_id。
+  const rows = data.value.filter((row) => {
+    if (!matchesDept(row, 'dept_id')) return false;
+    if (!keyword) return true;
+    return [row.ecs_name, row.cloud_region, row.customer_name, row.ip_address]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(keyword));
+  });
   const start = (page.currentPage - 1) * page.pageSize;
   return {
     list: rows.slice(start, start + page.pageSize),
@@ -390,13 +400,17 @@ async function handleDelete(row: Resource) {
 
 <template>
   <Page auto-content-height>
-    <div style="padding: 16px">
-      <a-page-header
-        :title="pageMeta.title"
-        :sub-title="pageMeta.subtitle"
-        style="padding: 0; margin-bottom: 16px"
-      />
-      <Grid>
+    <div class="flex h-full w-full">
+      <Card class="mr-4 h-full w-1/6">
+        <DeptTreeSelect @select="handleDeptSelect" />
+      </Card>
+      <div class="w-5/6">
+        <a-page-header
+          :title="pageMeta.title"
+          :sub-title="pageMeta.subtitle"
+          style="padding: 0; margin-bottom: 8px"
+        />
+        <Grid>
         <template #toolbar-tools>
           <TableAction
             :actions="[
@@ -490,6 +504,8 @@ async function handleDelete(row: Resource) {
           />
         </template>
       </Grid>
+      </div>
+    </div>
       <a-modal
         v-model:open="modalVisible"
         :title="(editingId ? '编辑' : '新建') + pageMeta.entity"
@@ -644,6 +660,5 @@ async function handleDelete(row: Resource) {
           </a-row>
         </a-form>
       </a-modal>
-    </div>
   </Page>
 </template>

@@ -173,10 +173,43 @@ async fn get_one(
     .fetch_all(&state.pool)
     .await
     .map_err(|_| AppError::internal("failed to read flow steps"))?;
+    // 步骤行转驼峰键：前端 FlowStepInstance 按 stepKey/finishedAt 读取；
+    // 此前吐 snake_case 导致人工步骤 complete 打到 /step/undefined（0078 前置修复）。
+    let steps = steps.into_iter().map(camel_keys).collect::<Vec<_>>();
     Ok(Json(ApiResponse::new(json!({
         "instance": instance,
         "steps": steps,
     }))))
+}
+
+/// 递归把 JSON 对象键转驼峰（同 lib.rs table_value 的键名约定）。
+fn camel_keys(value: Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .into_iter()
+                .map(|(key, value)| (snake_to_camel(&key), camel_keys(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(camel_keys).collect()),
+        other => other,
+    }
+}
+
+fn snake_to_camel(value: &str) -> String {
+    let mut output = String::new();
+    let mut uppercase = false;
+    for character in value.chars() {
+        if character == '_' {
+            uppercase = true;
+        } else if uppercase {
+            output.push(character.to_ascii_uppercase());
+            uppercase = false;
+        } else {
+            output.push(character);
+        }
+    }
+    output
 }
 
 /// 我的待办：当前用户命中 assignee 的 active approval/manual 步骤。
@@ -310,24 +343,28 @@ pub(crate) async fn start_instance(
 }
 
 /// 申请人固定为当前登录人（与资源工单链语义一致）：applicantName 强制
-/// 覆盖为 nickname（缺省 username），department 自动带出所属部门——
+/// 覆盖为 nickname（缺省 username），department 自动带出所属部门，deptId
+/// 同步带出（0078 部门 VLAN 分配按 id 定位，名字会重复不可信）——
 /// 前端传入的申请人信息不采信，API 直调也无法冒名。
 async fn normalize_applicant(
     state: &InfraState,
+    tenant: &TenantContext,
     user: &CurrentUser,
     mut payload: Value,
 ) -> Value {
-    let profile: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT u.nickname, d.name FROM system_users u
+    let profile: Option<(Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT u.nickname, d.name, u.dept_id FROM system_users u
          LEFT JOIN system_dept d ON d.id = u.dept_id AND d.deleted = 0
-         WHERE u.username = $1 AND u.deleted = 0 LIMIT 1",
+         WHERE u.username = $1 AND u.deleted = 0
+         ORDER BY (u.tenant_id = $2) DESC, u.id LIMIT 1",
     )
     .bind(&user.username)
+    .bind(tenant.id())
     .fetch_optional(&state.pool)
     .await
     .ok()
     .flatten();
-    let (nickname, dept_name) = profile.unwrap_or((None, None));
+    let (nickname, dept_name, dept_id) = profile.unwrap_or((None, None, None));
     if let Some(object) = payload.as_object_mut() {
         object.insert(
             "applicantName".to_string(),
@@ -336,6 +373,9 @@ async fn normalize_applicant(
         // 部门有归属才覆盖（无部门的账号保留前端传入值，供通知占位符使用）。
         if let Some(dept) = dept_name.filter(|d| !d.is_empty()) {
             object.insert("department".to_string(), Value::String(dept));
+        }
+        if let Some(dept_id) = dept_id {
+            object.insert("deptId".to_string(), Value::from(dept_id));
         }
     }
     payload
@@ -366,8 +406,13 @@ async fn create(
         definition.get("version"),
         &(definition.get("definition")),
         request.title.clone(),
-        normalize_applicant(&state, &user, request.payload.clone().unwrap_or_else(|| json!({})))
-            .await,
+        normalize_applicant(
+            &state,
+            &tenant,
+            &user,
+            request.payload.clone().unwrap_or_else(|| json!({})),
+        )
+        .await,
         request.biz_type.as_deref().unwrap_or(""),
         request.biz_id.as_deref().unwrap_or(""),
         &user.username,
@@ -407,6 +452,8 @@ async fn cancel(
     .execute(&state.pool)
     .await
     .map_err(|_| AppError::internal("failed to cancel flow steps"))?;
+    // 取消即让出预留地址（0078 预分配生命周期）。
+    crate::vlan::release_reserved_for_instance(&state.pool, params.id).await;
     let _ = user;
     Ok(Json(ApiResponse::new(())))
 }
@@ -597,6 +644,8 @@ async fn step_reject(
     .execute(&state.pool)
     .await
     .map_err(|_| AppError::internal("failed to finish instance"))?;
+    // 拒绝即让出预留地址（0078 预分配生命周期）。
+    crate::vlan::release_reserved_for_instance(&state.pool, instance_id).await;
     Ok(Json(ApiResponse::new(())))
 }
 

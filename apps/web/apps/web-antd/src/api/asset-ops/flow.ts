@@ -25,6 +25,7 @@ export namespace AssetOpsFlowApi {
       | 'agent'
       | 'approval'
       | 'auto'
+      | 'http'
       | 'knowledge'
       | 'llm'
       | 'manual'
@@ -96,6 +97,29 @@ export namespace AssetOpsFlowApi {
     timeoutAt?: string | null;
     payload: Record<string, any>;
   }
+
+  /** 节点类型注册表字段定义（GET /infra/flow-node-types 返回项的 fields 元素） */
+  export interface FlowNodeTypeField {
+    key: string;
+    label?: string;
+    widget?: string;
+    required?: boolean;
+    options?: Array<{ label?: string; value?: unknown } | string>;
+    placeholder?: string;
+    default?: unknown;
+    min?: number;
+    max?: number;
+    step?: number;
+  }
+
+  /** 节点类型注册表条目（前端校验本地清单并追加漂移类型用） */
+  export interface FlowNodeTypeDef {
+    type: string;
+    name?: string;
+    icon?: string;
+    color?: string;
+    fields?: FlowNodeTypeField[];
+  }
 }
 
 /** 流程定义 CRUD */
@@ -127,10 +151,19 @@ export function deleteFlowDefinition(id: number) {
 }
 
 /** 流程实例 */
-export function getFlowInstancePage(params: PageParam) {
+export function getFlowInstancePage(
+  params: PageParam & { definitionName?: string },
+) {
   return requestClient.get<PageResult<AssetOpsFlowApi.FlowInstance>>(
     '/infra/flow-instance/page',
     { params },
+  );
+}
+
+/** 节点类型注册表：新增节点类型只需后端注册 schema，前端追加渲染 */
+export function getFlowNodeTypes() {
+  return requestClient.get<AssetOpsFlowApi.FlowNodeTypeDef[]>(
+    '/infra/flow-node-types',
   );
 }
 export function getFlowInstance(id: number) {

@@ -197,6 +197,17 @@ impl<'q, O> BindIn<'q>
     }
 }
 
+impl<'q, O> BindIn<'q>
+    for sqlx::query::QueryAs<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments>
+{
+    fn bind_in<T>(self, values: &'q [T]) -> Self
+    where
+        T: 'q + sqlx::Encode<'q, sqlx::Postgres> + sqlx::types::Type<sqlx::Postgres>,
+    {
+        values.iter().fold(self, |query, value| query.bind(value))
+    }
+}
+
 /// [`BindIn`] 的函数形式（`bind_in(query, values)`）。
 pub fn bind_in<'q, Q, T>(query: Q, values: &'q [T]) -> Q
 where

@@ -723,6 +723,10 @@ async fn advance_once(state: &crate::InfraState, tenant: &TenantContext, instanc
     .await
     .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
+    // 终态兜底：实例结束仍未激活的预留地址释放（正常入账路径已在
+    // register_terminal 转 active；取消/拒绝在 instance.rs 处理，此处兜
+    // auto 失败等收尾场景，0078 预分配生命周期）。
+    crate::vlan::release_reserved_for_instance(&state.pool, instance_id).await;
     Ok(false)
 }
 

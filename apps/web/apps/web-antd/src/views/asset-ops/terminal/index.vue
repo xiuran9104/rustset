@@ -1,19 +1,24 @@
 <script lang="ts" setup>
 /**
  * 终端设备台账（资产中心）：办公网IP申报交付后由流程 register_terminal
- * 动作自动入账（MAC/人员/分配IP），页面只读 + 搜索 + 状态筛选。
+ * 动作自动入账（MAC/人员/分配IP/部门），左树按部门（含子树）筛选（0081）。
  */
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type { SystemDeptApi } from '#/api/system/dept';
 
 import { onActivated, reactive, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
+import { handleTree } from '@vben/utils';
 
-import { message } from 'ant-design-vue';
+import { Card, message } from 'ant-design-vue';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { startFlowInstance } from '#/api/asset-ops/flow';
+import { getDeptList } from '#/api/system/dept';
 import { requestClient } from '#/api/request';
+import { DeptTreeSelect } from '#/views/system/dept/components';
+import { useDeptTreeFilter } from '../composables/useDeptTreeFilter';
 import { resolveFlowDefinitionByName } from '../composables/useFlowTicket';
 
 interface Terminal {
@@ -40,8 +45,15 @@ const tabs = [
   { key: 'all', label: '全部' },
 ];
 
+/* ---------- 部门树筛选（0081，同用户管理交互：本部门 + 子孙） ---------- */
+const { matchesDept, selectDept } = useDeptTreeFilter();
+async function handleDeptSelect(dept?: SystemDeptApi.Dept) {
+  await selectDept(dept);
+  gridApi.query();
+}
+
 // terminal/page 为分页接口但无服务端过滤参数：沿用 pageSize 上限 200 拉取
-// 后本地过滤（状态 + 关键字）+ 切片分页，行为与迁移前一致。
+// 后本地过滤（部门子树 + 状态 + 关键字）+ 切片分页，行为与迁移前一致。
 async function queryTerminals(
   { page }: { page: { currentPage: number; pageSize: number } },
   formValues: Record<string, any>,
@@ -54,6 +66,9 @@ async function queryTerminals(
     .trim()
     .toLowerCase();
   const filtered = all.filter((row) => {
+    if (!matchesDept(row, 'deptId')) {
+      return false;
+    }
     if (activeTab.value !== 'all' && row.status !== activeTab.value) {
       return false;
     }
@@ -124,6 +139,17 @@ onActivated(() => {
   gridApi.query();
 });
 
+/* ---------- 部门树（变更/编辑表单的部门选择：id 即绝对部门，0082） ---------- */
+const deptTree = ref<any[]>([]);
+async function loadDeptTree() {
+  try {
+    deptTree.value = handleTree(await getDeptList());
+  } catch {
+    deptTree.value = [];
+  }
+}
+loadDeptTree();
+
 /* ---------- 申请变更（台账只读，退役/信息变更走「终端变更申请流程」） ---------- */
 const changeVisible = ref(false);
 const changeSubmitting = ref(false);
@@ -131,7 +157,7 @@ const changeTarget = ref<any>(null);
 const changeForm = reactive({
   newAccessPeriod: '',
   newApplicantName: '',
-  newDepartment: '',
+  newDeptId: undefined as number | undefined,
   newIpAddress: '',
   operation: 'retire' as 'retire' | 'update',
   reason: '',
@@ -143,7 +169,7 @@ function openChange(record: any) {
   Object.assign(changeForm, {
     operation: 'retire',
     newApplicantName: '',
-    newDepartment: '',
+    newDeptId: undefined,
     newIpAddress: '',
     newAccessPeriod: '',
     supervisorUsername: '',
@@ -171,7 +197,9 @@ async function submitChange() {
         macAddress: record.macAddress,
         operation: changeForm.operation,
         newApplicantName: changeForm.newApplicantName.trim(),
-        newDepartment: changeForm.newDepartment.trim(),
+        // 部门按 id 定位（不同公司同名部门是不同节点）；未选时键被
+        // 序列化丢弃，后端保留原部门，名字由 id 反查。
+        newDeptId: changeForm.newDeptId,
         newIpAddress: changeForm.newIpAddress.trim(),
         newAccessPeriod: changeForm.newAccessPeriod.trim(),
         reason: changeForm.reason.trim(),
@@ -191,7 +219,7 @@ const editVisible = ref(false);
 const editForm = reactive({
   accessPeriod: '',
   applicantName: '',
-  department: '',
+  deptId: undefined as number | undefined,
   deviceType: '',
   employeeId: '',
   hostname: '',
@@ -209,7 +237,7 @@ function openEdit(record: any) {
     deviceType: record.deviceType ?? '',
     ipAddress: record.ipAddress ?? '',
     applicantName: record.applicantName ?? '',
-    department: record.department ?? '',
+    deptId: record.deptId ?? undefined,
     employeeId: record.employeeId ?? '',
     phone: record.phone ?? '',
     networkZone: record.networkZone ?? '',
@@ -221,9 +249,19 @@ function openEdit(record: any) {
 
 async function submitEdit() {
   try {
+    // 分配 IP 不随直改提交：地址池归属绑定，换 IP 一律走「工单」变更申请。
+    // 部门按 deptId 提交（名字后端由 id 反查）；未选部门时键被丢弃保留原值。
     await requestClient.put('/infra/terminal/update', {
-      ...editForm,
+      accessPeriod: editForm.accessPeriod,
+      applicantName: editForm.applicantName,
+      deptId: editForm.deptId,
       deviceType: editForm.deviceType,
+      employeeId: editForm.employeeId,
+      hostname: editForm.hostname,
+      id: editForm.id,
+      networkZone: editForm.networkZone,
+      phone: editForm.phone,
+      reason: editForm.reason,
     });
     message.success('终端信息已更新');
     editVisible.value = false;
@@ -248,22 +286,27 @@ async function handleDelete(record: any) {
 
 <template>
   <Page auto-content-height>
-    <a-page-header
-      title="终端设备"
-      sub-title="办公网 IP 申报交付后自动入账（MAC / 人员 / 分配 IP）"
-      style="margin-bottom: 12px; padding: 0"
-    />
-    <a-radio-group
-      v-model:value="activeTab"
-      button-style="solid"
-      style="margin-bottom: 8px"
-      @change="gridApi.query()"
-    >
-      <a-radio-button v-for="tab in tabs" :key="tab.key" :value="tab.key">
-        {{ tab.label }}
-      </a-radio-button>
-    </a-radio-group>
-    <Grid table-title="终端台账">
+    <div class="flex h-full w-full">
+      <Card class="mr-4 h-full w-1/6">
+        <DeptTreeSelect @select="handleDeptSelect" />
+      </Card>
+      <div class="w-5/6">
+        <a-page-header
+          title="终端设备"
+          sub-title="办公网 IP 申报交付后自动入账（MAC / 人员 / 分配 IP）"
+          style="margin-bottom: 12px; padding: 0"
+        />
+        <a-radio-group
+          v-model:value="activeTab"
+          button-style="solid"
+          style="margin-bottom: 8px"
+          @change="gridApi.query()"
+        >
+          <a-radio-button v-for="tab in tabs" :key="tab.key" :value="tab.key">
+            {{ tab.label }}
+          </a-radio-button>
+        </a-radio-group>
+        <Grid table-title="终端台账">
       <template #mac="{ row }">
         <a-typography-text copyable style="font-family: monospace">
           {{ row.macAddress }}
@@ -310,6 +353,8 @@ async function handleDelete(record: any) {
         />
       </template>
     </Grid>
+      </div>
+    </div>
 
     <!-- 申请变更（退役 / 信息更新，走终端变更申请流程） -->
     <a-modal
@@ -345,8 +390,16 @@ async function handleDelete(record: any) {
               </a-form-item>
             </a-col>
             <a-col :span="8">
-              <a-form-item label="新部门">
-                <a-input v-model:value="changeForm.newDepartment" placeholder="留空不变" />
+              <a-form-item label="新部门" extra="树中选中即绝对部门（同名部门在不同公司下是不同节点）">
+                <a-tree-select
+                  v-model:value="changeForm.newDeptId"
+                  :tree-data="deptTree"
+                  :field-names="{ children: 'children', label: 'name', value: 'id' }"
+                  allow-clear
+                  placeholder="留空不变"
+                  tree-default-expand-all
+                  tree-line
+                />
               </a-form-item>
             </a-col>
             <a-col :span="8">
@@ -384,8 +437,8 @@ async function handleDelete(record: any) {
             </a-form-item>
           </a-col>
           <a-col :span="12">
-            <a-form-item label="分配 IP">
-              <a-input v-model:value="editForm.ipAddress" />
+            <a-form-item label="分配 IP" extra="地址与 VLAN 池绑定，换 IP 请走「工单」变更申请">
+              <a-input v-model:value="editForm.ipAddress" readonly />
             </a-form-item>
           </a-col>
           <a-col :span="12">
@@ -400,7 +453,15 @@ async function handleDelete(record: any) {
           </a-col>
           <a-col :span="12">
             <a-form-item label="部门">
-              <a-input v-model:value="editForm.department" />
+              <a-tree-select
+                v-model:value="editForm.deptId"
+                :tree-data="deptTree"
+                :field-names="{ children: 'children', label: 'name', value: 'id' }"
+                allow-clear
+                placeholder="选择部门"
+                tree-default-expand-all
+                tree-line
+              />
             </a-form-item>
           </a-col>
           <a-col :span="12">

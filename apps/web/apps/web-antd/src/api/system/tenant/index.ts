@@ -82,3 +82,34 @@ export function tenantImportTemplate() {
 export function importTenantCsv(file: File) {
   return requestClient.upload('/system/tenant/import-csv', { file });
 }
+
+/** 租户管理员账号信息（平台救援通道） */
+export function getTenantAdminUser(tenantId: number) {
+  return requestClient.get<{
+    email: string;
+    id: number;
+    mobile: string;
+    nickname: string;
+    status: number;
+    username: string;
+  }>('/system/tenant/admin-user', { params: { tenantId } });
+}
+
+/** 变更租户管理员资料（昵称/联系方式/状态） */
+export function updateTenantAdminUser(data: {
+  email: string;
+  mobile: string;
+  nickname: string;
+  status: number;
+  tenantId: number;
+}) {
+  return requestClient.put('/system/tenant/update-admin-user', data);
+}
+
+/** 重置租户管理员密码（平台救援：唯一管理员锁死时的恢复路径） */
+export function resetTenantAdminPassword(tenantId: number, password: string) {
+  return requestClient.put('/system/tenant/reset-admin-password', {
+    password,
+    tenantId,
+  });
+}

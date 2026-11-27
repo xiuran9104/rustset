@@ -142,7 +142,20 @@ pub async fn load_current_user(
          LEFT JOIN system_role_menu rm ON rm.role_id = r.id AND rm.deleted = 0
          LEFT JOIN system_menu m ON m.deleted = 0 AND m.status = 0
              AND m.permission <> ''
-             AND (r.code = 'super_admin' OR m.id = rm.menu_id)
+             AND (
+                 r.code = 'super_admin'
+                 OR m.id = rm.menu_id
+                 -- 租户管理员：权限码同样由套餐推导（与菜单同源，不依赖
+                 -- role_menu 快照）。
+                 OR (
+                     r.code = 'tenant_admin'
+                     AND EXISTS (
+                         SELECT 1
+                         FROM jsonb_array_elements_text(package.menu_ids::jsonb) ta(menu_id)
+                         WHERE ta.menu_id::bigint = m.id
+                     )
+                 )
+             )
              AND (
                  tenant.package_id = 0
                  OR EXISTS (

@@ -1,4 +1,3 @@
-use rustset_ai_core::AiModelFactory;
 use crate::{AiState, require};
 use aide::axum::ApiRouter;
 use aide::axum::routing::{delete, get, post, put};
@@ -7,7 +6,9 @@ use axum::{
     extract::{Query, State},
 };
 use rustset_ai_api::ImageRequest;
-use rustset_framework_database::{BindIn, DbPool, expand_in_placeholders};
+// 音乐/Midjourney 任务轮询已下沉 ai-core（无 HTTP 依赖，mcp-server 等可复用）。
+use rustset_ai_core::media_sync::{new_id, now, sync_pending_music, text_at};
+use rustset_framework_database::{BindIn, expand_in_placeholders};
 use rustset_framework_common::ApiResponse;
 use rustset_framework_security::CurrentUser;
 use rustset_framework_web::AppError;
@@ -31,155 +32,6 @@ pub fn routes() -> ApiRouter<AiState> {
         .api_route("/ai/music/update", put(music_update))
         .api_route("/ai/music/delete", delete(music_delete))
 }
-pub(crate) fn spawn_music_sync(pool: DbPool, factory: AiModelFactory) {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        return;
-    };
-    handle.spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
-        loop {
-            interval.tick().await;
-            let _ = sync_pending_music(&pool, &factory, None).await;
-        }
-    });
-}
-fn text_at<'a>(v: &'a Value, paths: &[&str]) -> Option<&'a str> {
-    paths
-        .iter()
-        .find_map(|p| v.pointer(p).and_then(Value::as_str))
-}
-async fn sync_one_music(
-    pool: &DbPool,
-    factory: &AiModelFactory,
-    id: i64,
-    model_id: i64,
-    task_id: &str,
-    poll_count: i32,
-) -> Result<(), AppError> {
-    let response = factory.poll_music(model_id, task_id).await;
-    let time = now();
-    match response {
-        Ok(result) => {
-            let raw = &result.raw;
-            let state = text_at(raw, &["/status", "/state", "/data/status", "/data/state"])
-                .unwrap_or("pending")
-                .to_ascii_lowercase();
-            let audio = if result.url.is_empty() {
-                text_at(
-                    raw,
-                    &[
-                        "/audio_url",
-                        "/audioUrl",
-                        "/data/audio_url",
-                        "/data/audioUrl",
-                    ],
-                )
-                .unwrap_or("")
-                .to_string()
-            } else {
-                result.url
-            };
-            let video = text_at(
-                raw,
-                &[
-                    "/video_url",
-                    "/videoUrl",
-                    "/data/video_url",
-                    "/data/videoUrl",
-                ],
-            )
-            .unwrap_or("");
-            let image = text_at(
-                raw,
-                &[
-                    "/image_url",
-                    "/imageUrl",
-                    "/data/image_url",
-                    "/data/imageUrl",
-                ],
-            )
-            .unwrap_or("");
-            let duration = raw
-                .get("duration")
-                .or_else(|| raw.pointer("/data/duration"))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let failed = matches!(
-                state.as_str(),
-                "failed" | "error" | "cancelled" | "canceled"
-            );
-            let success = !audio.is_empty()
-                || matches!(
-                    state.as_str(),
-                    "success" | "completed" | "complete" | "finished"
-                );
-            let status = if failed {
-                30
-            } else if success {
-                20
-            } else {
-                10
-            };
-            let error = if failed {
-                text_at(
-                    raw,
-                    &["/error", "/error_message", "/message", "/data/error"],
-                )
-                .unwrap_or("音乐生成失败")
-            } else {
-                ""
-            };
-            sqlx::query("UPDATE ai.music SET status=$2,audio_url=COALESCE(NULLIF($3,''),audio_url),video_url=COALESCE(NULLIF($4,''),video_url),image_url=COALESCE(NULLIF($5,''),image_url),duration=CASE WHEN $6>0 THEN $6 ELSE duration END,error_message=NULLIF($7,''),poll_count=poll_count+1,last_poll_time=$8,finish_time=CASE WHEN $2 IN(20,30) THEN $8 ELSE finish_time END WHERE id=$1").bind(id).bind(status).bind(audio).bind(video).bind(image).bind(duration).bind(error).bind(time).execute(pool).await.map_err(|_|AppError::internal("同步音乐任务失败"))?;
-        }
-        Err(error) => {
-            let attempts = poll_count + 1;
-            let terminal = attempts >= 720;
-            sqlx::query("UPDATE ai.music SET poll_count=$2,last_poll_time=$3,status=CASE WHEN $4 THEN 30 ELSE status END,error_message=$5,finish_time=CASE WHEN $4 THEN $3 ELSE finish_time END WHERE id=$1").bind(id).bind(attempts).bind(time).bind(terminal).bind(format!("{error:?}")).execute(pool).await.map_err(|_|AppError::internal("同步音乐任务失败"))?;
-        }
-    }
-    Ok(())
-}
-async fn sync_pending_music(
-    pool: &DbPool,
-    factory: &AiModelFactory,
-    ids: Option<&[i64]>,
-) -> Result<Vec<i64>, AppError> {
-    // Portable replacement for `($1::bigint[] IS NULL OR id=ANY($1))`; an
-    // empty slice keeps `id = ANY('{}')` semantics (matches nothing).
-    let (id_filter, bind_ids) = match ids {
-        None => (String::new(), None),
-        Some([]) => (" AND id IN (NULL)".to_owned(), None),
-        Some(list) => (
-            format!(" AND id IN ({})", expand_in_placeholders(list, 1)),
-            Some(list),
-        ),
-    };
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT id,model_id,task_id,poll_count FROM ai.music WHERE status=10 AND task_id IS NOT NULL{id_filter} ORDER BY coalesce(last_poll_time,0) LIMIT 50"
-    )));
-    if let Some(list) = bind_ids {
-        query = query.bind_in(list);
-    }
-    let rows = query
-        .fetch_all(pool)
-        .await
-        .map_err(|_| AppError::internal("读取待同步音乐失败"))?;
-    let mut synced = Vec::new();
-    for row in rows {
-        let id = row.get("id");
-        sync_one_music(
-            pool,
-            factory,
-            id,
-            row.get("model_id"),
-            row.get("task_id"),
-            row.get("poll_count"),
-        )
-        .await?;
-        synced.push(id)
-    }
-    Ok(synced)
-}
 #[derive(Deserialize, JsonSchema)]
 struct PollRequest {
     #[serde(default)]
@@ -198,12 +50,6 @@ async fn music_poll(
     Ok(Json(ApiResponse::new(
         sync_pending_music(&s.pool, &s.factory, ids).await?,
     )))
-}
-fn now() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-fn id() -> i64 {
-    chrono::Utc::now().timestamp_micros()
 }
 #[derive(Deserialize, JsonSchema)]
 struct Id {
@@ -245,7 +91,7 @@ async fn draw(
         return Err(AppError::bad_request("提示词不能为空"));
     }
     let c = s.factory.config(v.model_id).await?;
-    let id = id();
+    let id = new_id();
     let mut options = v.options;
     if let Some(style) = v.style {
         options["style"] = json!(style)
@@ -429,7 +275,7 @@ async fn music_generate(
         .ok_or_else(|| AppError::bad_request("请先配置启用的音乐模型"))?,
     };
     let c = s.factory.config(model_id).await?;
-    let id = id();
+    let id = new_id();
     let prompt = v.prompt.unwrap_or_default();
     sqlx::query("INSERT INTO ai.music(id,user_id,model_id,title,lyric,status,prompt,platform,model,generate_mode,tags,create_time)VALUES($1,$2,$3,$4,$5,10,$6,$7,$8,$9,$10,$11)").bind(id).bind(&u.user_id).bind(model_id).bind(v.title.unwrap_or_default()).bind(v.lyric.unwrap_or_default()).bind(&prompt).bind(&c.platform).bind(&c.model).bind(v.generate_mode.unwrap_or(1)).bind(v.tags.unwrap_or_default()).bind(now()).execute(&s.pool).await.map_err(|_|AppError::internal("创建音乐任务失败"))?;
     let result = s.factory.music(model_id, json!({"prompt":prompt})).await;

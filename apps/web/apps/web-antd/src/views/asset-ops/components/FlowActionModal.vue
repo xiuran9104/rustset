@@ -25,6 +25,7 @@ const comment = defineModel<string>('comment', { default: '' });
     @cancel="emit('update:open', false)"
     @ok="emit('ok')"
   >
+    <slot></slot>
     <Textarea
       v-model:value="comment"
       :rows="3"

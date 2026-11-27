@@ -13,6 +13,7 @@ use rustset_framework_common::excel::{
 use rustset_framework_security::CurrentUser;
 use rustset_framework_web::AppError;
 use serde_json::{Value, json};
+use sqlx::Row;
 
 use crate::{SystemState, management::shared::require};
 
@@ -28,6 +29,28 @@ const USER_IMPORT_COLUMNS: &[(&str, &str)] = &[
     ("sex", "性别"),
     ("postIds", "岗位编号，逗号分隔"),
     ("roleIds", "角色编号，逗号分隔"),
+    ("status", "状态"),
+    ("remark", "备注"),
+    ("deptPath", "部门路径，如 深圳总公司/研发部门"),
+    ("roleCodes", "角色标识，逗号分隔"),
+];
+
+/// 部门导入：按「部门路径」定位（同 Linux 绝对路径语义：同一路径唯一），
+/// 路径中缺失的上级自动创建（mkdir -p），末段为部门名称。
+const DEPT_IMPORT_COLUMNS: &[(&str, &str)] = &[
+    ("path", "部门路径"),
+    ("sort", "排序"),
+    ("phone", "手机号"),
+    ("email", "邮箱"),
+    ("status", "状态"),
+];
+
+/// 角色导入：按「角色标识」定位（租户内唯一键，同工单 code 语义）。
+const ROLE_IMPORT_COLUMNS: &[(&str, &str)] = &[
+    ("name", "角色名称"),
+    ("code", "角色标识"),
+    ("sort", "排序"),
+    ("dataScope", "数据范围 1-5"),
     ("status", "状态"),
     ("remark", "备注"),
 ];
@@ -70,15 +93,124 @@ pub async fn user_import_template() -> Result<Response, AppError> {
     .map_err(AppError::internal)
 }
 
-pub async fn user_import(
+pub async fn dept_import_template() -> Result<Response, AppError> {
+    workbook_response(
+        "system-dept-import-template.xlsx",
+        "部门导入",
+        DEPT_IMPORT_COLUMNS,
+        &[],
+    )
+    .map_err(AppError::internal)
+}
+
+/// 部门导出：前五列与导入模板同序（部门路径/排序/手机号/邮箱/状态），
+/// 导出的文件改完可以直接再导入；编号/名称/上级/负责人/创建时间列附后，
+/// 导入解析按列序读取，多出的尾列被忽略。
+pub async fn dept_export(
     user: CurrentUser,
     State(state): State<SystemState>,
-    mut multipart: Multipart,
-) -> Result<ImportResult, AppError> {
-    require(&user, "system:user:import")?;
-    let tenant_id = current_tenant_id(&user)?;
-    let mut file = None;
-    let mut update_support = false;
+) -> Result<Response, AppError> {
+    require(&user, "system:dept:export")?;
+    // 只导本租户 + 租户 0（页面新建的历史行），与导入的定位范围对称；
+    // 导出其他租户的部门再导入会被当成缺失而重复创建。
+    let rows = sqlx::query(
+        "SELECT d.id, d.name, d.parent_id, d.sort, d.phone, d.email, d.status, d.create_time,
+                u.nickname AS leader
+         FROM system_dept d
+         LEFT JOIN system_users u ON u.id = d.leader_user_id AND u.deleted = 0
+         WHERE d.deleted = 0 AND d.tenant_id IN ($1, 0)
+         ORDER BY d.sort, d.id",
+    )
+    .bind(current_tenant_id(&user)?)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read departments"))?;
+    // id -> (name, parent_id)，用于拼绝对路径。
+    let mut by_id = std::collections::HashMap::new();
+    for row in &rows {
+        by_id.insert(
+            row.get::<i64, _>("id"),
+            (row.get::<String, _>("name"), row.get::<i64, _>("parent_id")),
+        );
+    }
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "path": dept_path(&by_id, row.get::<i64, _>("id")),
+                "sort": row.get::<i32, _>("sort"),
+                "phone": row.get::<Option<String>, _>("phone").unwrap_or_default(),
+                "email": row.get::<Option<String>, _>("email").unwrap_or_default(),
+                "status": row.get::<i16, _>("status"),
+                "id": row.get::<i64, _>("id"),
+                "name": row.get::<String, _>("name"),
+                "parentId": row.get::<i64, _>("parent_id"),
+                "leader": row.get::<Option<String>, _>("leader").unwrap_or_default(),
+                "createTime": row
+                    .get::<chrono::NaiveDateTime, _>("create_time")
+                    .to_string(),
+            })
+        })
+        .collect();
+    workbook_response(
+        "system-dept.xlsx",
+        "部门",
+        &[
+            ("path", "部门路径"),
+            ("sort", "排序"),
+            ("phone", "手机号"),
+            ("email", "邮箱"),
+            ("status", "状态"),
+            ("id", "部门编号"),
+            ("name", "部门名称"),
+            ("parentId", "上级编号"),
+            ("leader", "负责人"),
+            ("createTime", "创建时间"),
+        ],
+        &rows,
+    )
+    .map_err(AppError::internal)
+}
+
+/// 拼部门绝对路径（根段在前，如 深圳总公司/研发部门）；深度上限防异常成环。
+fn dept_path(by_id: &std::collections::HashMap<i64, (String, i64)>, id: i64) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    let mut cursor = id;
+    for _ in 0..16 {
+        let Some((name, parent)) = by_id.get(&cursor) else {
+            break;
+        };
+        segments.push(name.as_str());
+        if *parent == 0 {
+            break;
+        }
+        cursor = *parent;
+    }
+    segments.reverse();
+    segments.join("/")
+}
+
+pub async fn role_import_template() -> Result<Response, AppError> {
+    workbook_response(
+        "system-role-import-template.xlsx",
+        "角色导入",
+        ROLE_IMPORT_COLUMNS,
+        &[],
+    )
+    .map_err(AppError::internal)
+}
+
+/// 导入上传体：Excel 文件 + 是否覆盖已存在行（三个导入端点共用）。
+struct ImportUpload {
+    file: Option<Vec<u8>>,
+    update_support: bool,
+}
+
+async fn read_import_upload(mut multipart: Multipart) -> Result<ImportUpload, AppError> {
+    let mut upload = ImportUpload {
+        file: None,
+        update_support: false,
+    };
     while let Some(field) = multipart
         .next_field()
         .await
@@ -86,7 +218,7 @@ pub async fn user_import(
     {
         match field.name().unwrap_or_default() {
             "file" => {
-                file = Some(
+                upload.file = Some(
                     field
                         .bytes()
                         .await
@@ -96,12 +228,25 @@ pub async fn user_import(
             }
             "updateSupport" => {
                 let value = field.text().await.unwrap_or_default();
-                update_support = value == "true" || value == "1";
+                upload.update_support = value == "true" || value == "1";
             }
             _ => {}
         }
     }
-    let file = file.ok_or_else(|| AppError::bad_request("file is required"))?;
+    Ok(upload)
+}
+
+pub async fn user_import(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    multipart: Multipart,
+) -> Result<ImportResult, AppError> {
+    require(&user, "system:user:import")?;
+    let tenant_id = current_tenant_id(&user)?;
+    let upload = read_import_upload(multipart).await?;
+    let file = upload
+        .file
+        .ok_or_else(|| AppError::bad_request("file is required"))?;
     let records = read_user_import_rows(&file)?;
     let mut create_usernames = Vec::new();
     let mut update_usernames = Vec::new();
@@ -112,7 +257,15 @@ pub async fn user_import(
         if username.is_empty() {
             continue;
         }
-        match import_one_user(&state, &user, tenant_id, &record, update_support).await {
+        match import_one_user(
+            &state,
+            &user,
+            tenant_id,
+            &record,
+            upload.update_support,
+        )
+        .await
+        {
             Ok(ImportAction::Created) => create_usernames.push(username.to_owned()),
             Ok(ImportAction::Updated) => update_usernames.push(username.to_owned()),
             Err(error) => {
@@ -126,6 +279,288 @@ pub async fn user_import(
         "updateUsernames": update_usernames,
         "failureUsernames": failure_usernames
     }))))
+}
+
+// ==================== 部门导入（按路径定位，mkdir -p） ====================
+
+#[derive(Debug)]
+struct DeptImportRecord {
+    path: String,
+    sort: i32,
+    phone: String,
+    email: String,
+    status: i16,
+}
+
+/// 拆分部门路径为段（支持半角/全角斜杠）；空段剔除，段两端去空白。
+fn split_dept_path(path: &str) -> Vec<String> {
+    path.split(['/', '＼', '\\', '／'])
+        .map(|segment| segment.trim().to_owned())
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+pub async fn dept_import(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    multipart: Multipart,
+) -> Result<ImportResult, AppError> {
+    require(&user, "system:dept:import")?;
+    let tenant_id = current_tenant_id(&user)?;
+    let upload = read_import_upload(multipart).await?;
+    let file = upload
+        .file
+        .ok_or_else(|| AppError::bad_request("file is required"))?;
+    let records = read_dept_import_rows(&file)?;
+    let mut created_paths = Vec::new();
+    let mut updated_paths = Vec::new();
+    let mut failure_paths = serde_json::Map::new();
+
+    for record in records {
+        let path = record.path.trim().to_owned();
+        if path.is_empty() {
+            continue;
+        }
+        match import_one_dept(&state, &user, tenant_id, &record, upload.update_support).await {
+            Ok(DeptImportAction::Created) => created_paths.push(path.clone()),
+            Ok(DeptImportAction::Updated) => updated_paths.push(path.clone()),
+            Err(error) => {
+                failure_paths.insert(path.clone(), json!(error));
+            }
+        }
+    }
+
+    Ok(Json(ApiResponse::new(json!({
+        "createdPaths": created_paths,
+        "updatedPaths": updated_paths,
+        "failurePaths": failure_paths
+    }))))
+}
+
+enum DeptImportAction {
+    Created,
+    Updated,
+}
+
+/// 单行部门导入：路径逐段定位，缺失即建（含中间级），末段已存在按
+/// updateSupport 更新或报「部门已存在」。同父级同名出现多行（路径歧义）
+/// 时报错，不猜。返回该行是否落库创建了新部门。
+async fn import_one_dept(
+    state: &SystemState,
+    user: &CurrentUser,
+    tenant_id: i64,
+    record: &DeptImportRecord,
+    update_support: bool,
+) -> Result<DeptImportAction, String> {
+    let segments = split_dept_path(&record.path);
+    if segments.is_empty() {
+        return Err("部门路径为空".to_owned());
+    }
+    for segment in &segments {
+        if segment.chars().count() > 30 {
+            return Err(format!("路径段「{segment}」超长（部门名 ≤30 字）"));
+        }
+    }
+    if !matches!(record.status, 0 | 1) {
+        return Err("状态必须是 0（正常）或 1（停用）".to_owned());
+    }
+
+    let mut parent_id = 0i64;
+    let last = segments.len() - 1;
+    for (index, segment) in segments.iter().enumerate() {
+        // 同父同名可能有多行（历史数据无唯一约束）：超过一行即视为歧义。
+        // 定位范围 = 本租户 + 租户 0（页面新建的历史行 tenant_id 为 0），
+        // 与导出的范围对称，回环导入不重复建。
+        let rows: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM system_dept
+             WHERE name=$1 AND parent_id=$2 AND tenant_id IN ($3, 0) AND deleted=0 ORDER BY id",
+        )
+        .bind(segment)
+        .bind(parent_id)
+        .bind(tenant_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|_| "查询部门失败".to_owned())?;
+        match rows.as_slice() {
+            [id] => {
+                parent_id = *id;
+                if index == last {
+                    // 叶子已存在：覆盖更新或报错（行可能属租户 0，按 id 更新）。
+                    if !update_support {
+                        return Err("部门已存在".to_owned());
+                    }
+                    sqlx::query(
+                        "UPDATE system_dept
+                         SET sort=$2, phone=$3, email=$4, status=$5, updater=$6, update_time=now()
+                         WHERE id=$1 AND deleted=0",
+                    )
+                    .bind(id)
+                    .bind(record.sort)
+                    .bind(record.phone.trim())
+                    .bind(record.email.trim())
+                    .bind(record.status)
+                    .bind(&user.username)
+                    .execute(&state.pool)
+                    .await
+                    .map_err(|_| "更新部门失败".to_owned())?;
+                    return Ok(DeptImportAction::Updated);
+                }
+            }
+            [] => {
+                // 缺失段：mkdir -p 语义，中间级与叶子同样创建（叶子用行内
+                // 排序/联系方式，中间级用默认值），创建结果回执 createdPaths。
+                let id = sqlx::query_scalar::<_, i64>(
+                    "INSERT INTO system_dept
+                         (id, name, parent_id, sort, phone, email, status, creator, updater, tenant_id)
+                     VALUES (nextval('system_dept_seq'),$1,$2,$3,$4,$5,$6,$7,$7,$8) RETURNING id",
+                )
+                .bind(segment)
+                .bind(parent_id)
+                .bind(if index == last { record.sort } else { 0 })
+                .bind(if index == last { record.phone.trim() } else { "" })
+                .bind(if index == last { record.email.trim() } else { "" })
+                .bind(if index == last { record.status } else { 0 })
+                .bind(&user.username)
+                .bind(tenant_id)
+                .fetch_one(&state.pool)
+                .await
+                .map_err(|_| "创建部门失败".to_owned())?;
+                parent_id = id;
+                if index == last {
+                    return Ok(DeptImportAction::Created);
+                }
+            }
+            _ => return Err("部门路径存在歧义（同父级下同名多个）".to_owned()),
+        }
+    }
+    unreachable!("路径至少一段，循环内必返回")
+}
+
+// ==================== 角色导入（按 code 定位） ====================
+
+#[derive(Debug)]
+struct RoleImportRecord {
+    name: String,
+    code: String,
+    sort: i32,
+    data_scope: i16,
+    status: i16,
+    remark: String,
+}
+
+pub async fn role_import(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    multipart: Multipart,
+) -> Result<ImportResult, AppError> {
+    require(&user, "system:role:import")?;
+    let tenant_id = current_tenant_id(&user)?;
+    let upload = read_import_upload(multipart).await?;
+    let file = upload
+        .file
+        .ok_or_else(|| AppError::bad_request("file is required"))?;
+    let records = read_role_import_rows(&file)?;
+    let mut create_codes = Vec::new();
+    let mut update_codes = Vec::new();
+    let mut failure_codes = serde_json::Map::new();
+
+    for record in records {
+        let code = record.code.trim().to_owned();
+        if code.is_empty() {
+            continue;
+        }
+        match import_one_role(&state, &user, tenant_id, &record, upload.update_support).await {
+            Ok(ImportAction::Created) => create_codes.push(code),
+            Ok(ImportAction::Updated) => update_codes.push(code),
+            Err(error) => {
+                failure_codes.insert(code, json!(error));
+            }
+        }
+    }
+
+    Ok(Json(ApiResponse::new(json!({
+        "createCodes": create_codes,
+        "updateCodes": update_codes,
+        "failureCodes": failure_codes
+    }))))
+}
+
+/// 单行角色导入：按 (租户, code) 定位；type 固定 2（自定义角色），系统
+/// 内置角色（type=1，如 super_admin）可被更新名称/状态，但不会被误建。
+async fn import_one_role(
+    state: &SystemState,
+    user: &CurrentUser,
+    tenant_id: i64,
+    record: &RoleImportRecord,
+    update_support: bool,
+) -> Result<ImportAction, String> {
+    let name = record.name.trim();
+    let code = record.code.trim();
+    if name.is_empty() || name.chars().count() > 30 {
+        return Err("角色名称需要 1-30 个字符".to_owned());
+    }
+    if code.chars().count() > 100 {
+        return Err("角色标识超长（≤100 字符）".to_owned());
+    }
+    if !(1..=5).contains(&record.data_scope) {
+        return Err("数据范围必须是 1-5".to_owned());
+    }
+    if !matches!(record.status, 0 | 1) {
+        return Err("状态必须是 0（开启）或 1（关闭）".to_owned());
+    }
+    let existing: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM system_role WHERE code=$1 AND tenant_id=$2 AND deleted=0 ORDER BY id",
+    )
+    .bind(code)
+    .bind(tenant_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| "查询角色失败".to_owned())?;
+    match existing.as_slice() {
+        [id] => {
+            if !update_support {
+                return Err("角色已存在".to_owned());
+            }
+            sqlx::query(
+                "UPDATE system_role
+                 SET name=$2, sort=$3, data_scope=$4, status=$5, remark=$6, updater=$7, update_time=now()
+                 WHERE id=$1 AND tenant_id=$8 AND deleted=0",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(record.sort)
+            .bind(record.data_scope)
+            .bind(record.status)
+            .bind(record.remark.trim())
+            .bind(&user.username)
+            .bind(tenant_id)
+            .execute(&state.pool)
+            .await
+            .map_err(|_| "更新角色失败".to_owned())?;
+            Ok(ImportAction::Updated)
+        }
+        [] => {
+            sqlx::query(
+                "INSERT INTO system_role
+                     (id, name, code, sort, data_scope, data_scope_dept_ids, status, type,
+                      remark, creator, updater, tenant_id)
+                 VALUES (nextval('system_role_seq'),$1,$2,$3,$4,'',$5,2,$6,$7,$7,$8)",
+            )
+            .bind(name)
+            .bind(code)
+            .bind(record.sort)
+            .bind(record.data_scope)
+            .bind(record.status)
+            .bind(record.remark.trim())
+            .bind(&user.username)
+            .bind(tenant_id)
+            .execute(&state.pool)
+            .await
+            .map_err(|_| "创建角色失败".to_owned())?;
+            Ok(ImportAction::Created)
+        }
+        _ => Err("角色标识重复，无法唯一定位".to_owned()),
+    }
 }
 
 macro_rules! export_handler {
@@ -380,7 +815,7 @@ fn export_spec(kind: &str) -> Option<ExportSpec> {
     Some(spec)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct UserImportRecord {
     username: String,
     nickname: String,
@@ -393,11 +828,67 @@ struct UserImportRecord {
     role_ids: Vec<i64>,
     status: i16,
     remark: String,
+    /// 部门路径（如 深圳总公司/研发部门）：deptId 为空时的定位方式。
+    dept_path: String,
+    /// 角色标识（逗号分隔）：roleIds 为空时的定位方式。
+    role_codes: Vec<String>,
 }
 
 enum ImportAction {
     Created,
     Updated,
+}
+
+/// 只读解析部门路径为叶子部门 id（用户导入用，不建部门）。
+async fn resolve_dept_path_id(
+    pool: &sqlx::PgPool,
+    tenant_id: i64,
+    path: &str,
+) -> Result<i64, String> {
+    let segments = split_dept_path(path);
+    if segments.is_empty() {
+        return Err("部门路径为空".to_owned());
+    }
+    let mut parent_id = 0i64;
+    for segment in &segments {
+        let rows: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM system_dept
+             WHERE name=$1 AND parent_id=$2 AND tenant_id IN ($3, 0) AND deleted=0 ORDER BY id",
+        )
+        .bind(segment)
+        .bind(parent_id)
+        .bind(tenant_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| "查询部门失败".to_owned())?;
+        match rows.as_slice() {
+            [id] => parent_id = *id,
+            [] => return Err(format!("部门路径不存在：{path}")),
+            _ => return Err(format!("部门路径存在歧义：{path}")),
+        }
+    }
+    Ok(parent_id)
+}
+
+/// 按角色标识解析 id 列表（用户导入用）；未命中的标识整体报错。
+async fn resolve_role_ids_by_codes(
+    pool: &sqlx::PgPool,
+    tenant_id: i64,
+    codes: &[String],
+) -> Result<Vec<i64>, String> {
+    let mut ids = Vec::with_capacity(codes.len());
+    for code in codes {
+        let id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM system_role WHERE code=$1 AND tenant_id=$2 AND deleted=0 LIMIT 1",
+        )
+        .bind(code)
+        .bind(tenant_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| "查询角色失败".to_owned())?;
+        ids.push(id.ok_or_else(|| format!("角色标识不存在：{code}"))?);
+    }
+    Ok(ids)
 }
 
 async fn import_one_user(
@@ -407,6 +898,29 @@ async fn import_one_user(
     record: &UserImportRecord,
     update_support: bool,
 ) -> Result<ImportAction, String> {
+    // 部门定位：编号优先；未填编号时按路径解析（不建部门，只读）。
+    let dept_id = match record.dept_id {
+        Some(id) if id > 0 => Some(id),
+        _ if !record.dept_path.trim().is_empty() => {
+            Some(
+                resolve_dept_path_id(&state.pool, tenant_id, &record.dept_path)
+                    .await?,
+            )
+        }
+        _ => record.dept_id,
+    };
+    // 角色定位：编号优先；未填编号时按标识解析。
+    let role_ids = if record.role_ids.is_empty() && !record.role_codes.is_empty() {
+        resolve_role_ids_by_codes(&state.pool, tenant_id, &record.role_codes).await?
+    } else {
+        record.role_ids.clone()
+    };
+    let record = UserImportRecord {
+        dept_id,
+        role_ids,
+        role_codes: Vec::new(),
+        ..record.clone()
+    };
     let existing_id = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM system_users WHERE username=$1 AND tenant_id=$2 AND deleted=0",
     )
@@ -455,13 +969,13 @@ async fn import_one_user(
         .map_err(|_| "岗位不存在".to_owned())?;
         super::user_relations::replace_roles(
             &mut tx,
+            Some(&user),
             id,
             &record.role_ids,
-            &user.username,
             tenant_id,
         )
         .await
-        .map_err(|_| "角色不存在".to_owned())?;
+        .map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|_| "提交事务失败".to_owned())?;
         return Ok(ImportAction::Updated);
     }
@@ -506,9 +1020,9 @@ async fn import_one_user(
     super::user_relations::replace_posts(&mut tx, id, &record.post_ids, &user.username, tenant_id)
         .await
         .map_err(|_| "岗位不存在".to_owned())?;
-    super::user_relations::replace_roles(&mut tx, id, &record.role_ids, &user.username, tenant_id)
+    super::user_relations::replace_roles(&mut tx, Some(&user), id, &record.role_ids, tenant_id)
         .await
-        .map_err(|_| "角色不存在".to_owned())?;
+        .map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|_| "提交事务失败".to_owned())?;
     Ok(ImportAction::Created)
 }
@@ -540,6 +1054,60 @@ fn read_user_import_rows(bytes: &[u8]) -> Result<Vec<UserImportRecord>, AppError
             role_ids: split_ids(&cell_string(row.get(8))),
             status: cell_i64(row.get(9)).unwrap_or(0) as i16,
             remark: cell_string(row.get(10)),
+            // 追加列（旧模板缺失时为空）：部门路径 / 角色标识。
+            dept_path: cell_string(row.get(11)),
+            role_codes: split_codes(&cell_string(row.get(12))),
+        })
+        .collect())
+}
+
+fn read_dept_import_rows(bytes: &[u8]) -> Result<Vec<DeptImportRecord>, AppError> {
+    let cursor = Cursor::new(bytes.to_vec());
+    let mut workbook = open_workbook_auto_from_rs(cursor)
+        .map_err(|_| AppError::bad_request("invalid excel file"))?;
+    let sheet = workbook
+        .sheet_names()
+        .first()
+        .cloned()
+        .ok_or_else(|| AppError::bad_request("excel has no sheets"))?;
+    let range = workbook
+        .worksheet_range(&sheet)
+        .map_err(|_| AppError::bad_request("failed to read excel sheet"))?;
+    Ok(range
+        .rows()
+        .skip(1)
+        .map(|row| DeptImportRecord {
+            path: cell_string(row.first()),
+            sort: cell_i64(row.get(1)).unwrap_or(0) as i32,
+            phone: cell_string(row.get(2)),
+            email: cell_string(row.get(3)),
+            status: cell_i64(row.get(4)).unwrap_or(0) as i16,
+        })
+        .collect())
+}
+
+fn read_role_import_rows(bytes: &[u8]) -> Result<Vec<RoleImportRecord>, AppError> {
+    let cursor = Cursor::new(bytes.to_vec());
+    let mut workbook = open_workbook_auto_from_rs(cursor)
+        .map_err(|_| AppError::bad_request("invalid excel file"))?;
+    let sheet = workbook
+        .sheet_names()
+        .first()
+        .cloned()
+        .ok_or_else(|| AppError::bad_request("excel has no sheets"))?;
+    let range = workbook
+        .worksheet_range(&sheet)
+        .map_err(|_| AppError::bad_request("failed to read excel sheet"))?;
+    Ok(range
+        .rows()
+        .skip(1)
+        .map(|row| RoleImportRecord {
+            name: cell_string(row.first()),
+            code: cell_string(row.get(1)),
+            sort: cell_i64(row.get(2)).unwrap_or(0) as i32,
+            data_scope: cell_i64(row.get(3)).unwrap_or(1) as i16,
+            status: cell_i64(row.get(4)).unwrap_or(0) as i16,
+            remark: cell_string(row.get(5)),
         })
         .collect())
 }
@@ -573,9 +1141,54 @@ fn split_ids(value: &str) -> Vec<i64> {
         .collect()
 }
 
+/// 逗号（半/全角）分隔的非空字符串列表（角色标识用）。
+fn split_codes(value: &str) -> Vec<String> {
+    value
+        .split([',', '，'])
+        .map(|code| code.trim().to_owned())
+        .filter(|code| !code.is_empty())
+        .collect()
+}
+
 fn current_tenant_id(user: &CurrentUser) -> Result<i64, AppError> {
     user.tenant_id
         .as_deref()
         .and_then(|id| id.parse::<i64>().ok())
         .ok_or_else(|| AppError::bad_request("tenant is required"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_dept_path_handles_separators_and_blanks() {
+        assert_eq!(
+            split_dept_path("深圳总公司/研发部门"),
+            vec!["深圳总公司".to_owned(), "研发部门".to_owned()]
+        );
+        // 一级部门：路径即名称。
+        assert_eq!(split_dept_path("总部"), vec!["总部".to_owned()]);
+        // 全角斜杠、反斜杠与多余空白/空段都容忍。
+        assert_eq!(
+            split_dept_path(" 深圳总公司 ／ 研发部门 // 测试一组 "),
+            vec![
+                "深圳总公司".to_owned(),
+                "研发部门".to_owned(),
+                "测试一组".to_owned()
+            ]
+        );
+        assert!(split_dept_path("///").is_empty());
+        assert!(split_dept_path("").is_empty());
+    }
+
+    #[test]
+    fn split_codes_splits_both_commas_and_drops_empties() {
+        assert_eq!(
+            split_codes("common, admin，test"),
+            vec!["common".to_owned(), "admin".to_owned(), "test".to_owned()]
+        );
+        assert!(split_codes("").is_empty());
+        assert!(split_codes("，,").is_empty());
+    }
 }

@@ -40,8 +40,9 @@ pub struct AiState {
 impl AiState {
     pub fn new(pool: DbPool, tokens: TokenService) -> Self {
         let factory = rustset_ai_core::AiModelFactory::new(pool.clone());
-        media::spawn_music_sync(pool.clone(), factory.clone());
-        midjourney::spawn_sync(pool.clone(), factory.clone());
+        // 媒体任务轮询已下沉 ai-core（音乐 + Midjourney 共用 media_sync 模块）。
+        rustset_ai_core::media_sync::spawn_music_sync(pool.clone(), factory.clone());
+        rustset_ai_core::media_sync::spawn_sync(pool.clone(), factory.clone());
         Self {
             factory,
             pool,

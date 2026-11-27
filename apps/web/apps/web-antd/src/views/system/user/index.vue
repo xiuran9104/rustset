@@ -24,6 +24,7 @@ import { $t } from '#/locales';
 import { DeptTreeSelect } from '#/views/system/dept/components';
 
 import { useGridColumns, useGridFormSchema } from './data';
+import AssignDeptRoleForm from './modules/assign-dept-role-form.vue';
 import AssignRoleForm from './modules/assign-role-form.vue';
 import Form from './modules/form.vue';
 import ImportForm from './modules/import-form.vue';
@@ -44,6 +45,11 @@ const [AssignRoleModal, assignRoleModalApi] = useVbenModal({
   destroyOnClose: true,
 });
 
+const [AssignDeptRoleModal, assignDeptRoleModalApi] = useVbenModal({
+  connectedComponent: AssignDeptRoleForm,
+  destroyOnClose: true,
+});
+
 const [ImportModal, importModalApi] = useVbenModal({
   connectedComponent: ImportForm,
   destroyOnClose: true,
@@ -57,7 +63,7 @@ function handleRefresh() {
 /** 导出表格 */
 async function handleExport() {
   const data = await exportUser(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: '用户.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '用户.xlsx', source: data });
 }
 
 /** 选择部门 */
@@ -133,6 +139,11 @@ function handleAssignRole(row: SystemUserApi.User) {
   assignRoleModalApi.setData(row).open();
 }
 
+/** 按部门批量分配角色 */
+function handleAssignDeptRole() {
+  assignDeptRoleModalApi.open();
+}
+
 /** 更新用户状态 */
 async function handleStatusChange(
   newStatus: number,
@@ -202,6 +213,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
     <FormModal @success="handleRefresh" />
     <ResetPasswordModal @success="handleRefresh" />
     <AssignRoleModal @success="handleRefresh" />
+    <AssignDeptRoleModal @success="handleRefresh" />
     <ImportModal @success="handleRefresh" />
 
     <div class="flex h-full w-full">
@@ -235,6 +247,13 @@ const [Grid, gridApi] = useVbenVxeGrid({
                   icon: ACTION_ICON.UPLOAD,
                   auth: ['system:user:import'],
                   onClick: handleImport,
+                },
+                {
+                  label: '按部门分配角色',
+                  type: 'primary',
+                  icon: ACTION_ICON.ADD,
+                  auth: ['system:permission:assign-user-role'],
+                  onClick: handleAssignDeptRole,
                 },
                 {
                   label: $t('ui.actionTitle.deleteBatch'),

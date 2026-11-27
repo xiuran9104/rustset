@@ -134,13 +134,13 @@ const [Grid, gridApi] = useVbenVxeGrid({
   gridOptions: {
     columns: [
       { field: 'ecs_name', title: '工单名称', minWidth: 180 },
-      { field: 'ticket_type', title: '工单类型', width: 100, slots: { default: 'ticketType' } },
+      { field: 'ticket_type', title: '工单类型', minWidth: 100, slots: { default: 'ticketType' } },
       { field: 'applicant_name', title: '申请人', width: 90 },
-      { field: 'resource_type', title: '资源类型', width: 90, slots: { default: 'resourceType' } },
+      { field: 'resource_type', title: '资源类型', minWidth: 90, slots: { default: 'resourceType' } },
       { field: 'ticket_status', title: '状态', width: 90, slots: { default: 'status' } },
-      { field: 'approval_progress', title: '审批进度', width: 150, slots: { default: 'progress' } },
-      { field: 'cloud_platform_id', title: '云平台', width: 110, slots: { default: 'platform' } },
-      { field: 'spec', title: '规格', width: 120, slots: { default: 'spec' } },
+      { field: 'approval_progress', title: '审批进度', minWidth: 150, slots: { default: 'progress' } },
+      { field: 'cloud_platform_id', title: '云平台', minWidth: 110, slots: { default: 'platform' } },
+      { field: 'spec', title: '规格', minWidth: 120, slots: { default: 'spec' } },
       { field: 'created_at', title: '创建时间', width: 165 },
       {
         field: 'action',
@@ -301,8 +301,7 @@ async function handleProvision(){const record=provisionTicketRecord.value;if(!re
 
 <template>
   <Page auto-content-height>
-    <div style="padding:16px">
-      <a-page-header title="资源工单审批" sub-title="资源申请、审批、配置和交付" style="margin-bottom:16px;padding:0" />
+    <a-page-header title="资源工单审批" sub-title="资源申请、审批、配置和交付" style="padding:0;margin-bottom:8px" />
       <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
         <a-tab-pane v-for="tab in tabs" :key="tab.key"><template #tab>{{ tab.label }} <a-badge :count="tab.statuses.length ? data.filter(ticket=>tab.statuses.includes(ticket.ticket_status)).length : data.length" :number-style="{backgroundColor:'#8c8c8c'}" /></template></a-tab-pane>
       </a-tabs>
@@ -444,6 +443,5 @@ async function handleProvision(){const record=provisionTicketRecord.value;if(!re
           <a-form-item label="配置说明"><a-textarea v-model:value="provisionForm.details" :rows="3" /></a-form-item>
         </a-form>
       </a-modal>
-    </div>
   </Page>
 </template>

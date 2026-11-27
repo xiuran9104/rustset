@@ -7,6 +7,14 @@ export namespace SystemPermissionApi {
     roleIds: number[];
   }
 
+  /** 按部门批量分配角色请求（合并语义：只增不减） */
+  export interface AssignDeptRoleReqVO {
+    deptId: number;
+    /** 是否覆盖整个子树（含下级部门用户） */
+    includeChildren: boolean;
+    roleIds: number[];
+  }
+
   /** 分配角色菜单请求 */
   export interface AssignRoleMenuReqVO {
     roleId: number;
@@ -54,4 +62,14 @@ export async function assignUserRole(
   data: SystemPermissionApi.AssignUserRoleReqVO,
 ) {
   return requestClient.post('/system/permission/assign-user-role', data);
+}
+
+/** 按部门批量赋予角色（合并语义，返回受影响用户数） */
+export async function assignDeptRole(
+  data: SystemPermissionApi.AssignDeptRoleReqVO,
+) {
+  return requestClient.post<number>(
+    '/system/permission/assign-dept-role',
+    data,
+  );
 }

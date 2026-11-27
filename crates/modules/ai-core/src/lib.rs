@@ -7,6 +7,8 @@ pub mod chat;
 pub mod factory;
 pub mod http;
 pub mod knowledge;
+// media_sync 供 ai-server 复用媒体任务轮询（音乐/Midjourney 同步入口）。
+pub mod media_sync;
 pub mod mcp_client;
 pub mod model_config;
 pub mod permission;

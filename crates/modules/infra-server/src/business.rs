@@ -12,6 +12,7 @@ use axum::{
     extract::{Query, State},
 };
 use rustset_framework_common::ApiResponse;
+use rustset_framework_database::DbPool;
 use rustset_framework_security::CurrentUser;
 use rustset_framework_tenant::TenantContext;
 use rustset_framework_web::AppError;
@@ -92,26 +93,51 @@ async fn app_create(
     user: CurrentUser,
     Json(p): Json<CreateBusinessApplicationRequest>,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
-    tenant_table_create(
-        &s.pool,
-        tenant(&user)?.id(),
-        BUSINESS_APP,
-        crate::request_value(p)?,
-    )
-    .await
+    let tenant = tenant(&user)?;
+    let mut payload = crate::request_value(p)?;
+    resolve_app_dept(&s.pool, tenant.id(), &user.username, &mut payload).await?;
+    tenant_table_create(&s.pool, tenant.id(), BUSINESS_APP, payload).await
 }
 async fn app_update(
     State(s): State<InfraState>,
     user: CurrentUser,
     Json(p): Json<UpdateBusinessApplicationRequest>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
-    tenant_table_update(
-        &s.pool,
-        tenant(&user)?.id(),
-        BUSINESS_APP,
-        crate::request_value(p)?,
-    )
-    .await
+    let tenant = tenant(&user)?;
+    let mut payload = crate::request_value(p)?;
+    resolve_app_dept(&s.pool, tenant.id(), &user.username, &mut payload).await?;
+    tenant_table_update(&s.pool, tenant.id(), BUSINESS_APP, payload).await
+}
+
+/// 部门绑定（0083）：ownerUserId → 用户部门；未带归属人时按操作人用户名
+/// 解析（租户优先）。仅在解析到部门时写入 deptId，其余场景不动该列。
+async fn resolve_app_dept(
+    pool: &DbPool,
+    tenant_id: i64,
+    operator: &str,
+    payload: &mut Value,
+) -> Result<(), AppError> {
+    let owner_dept = match payload.get("ownerUserId").and_then(Value::as_i64) {
+        Some(user_id) if user_id > 0 => {
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT dept_id FROM system_users WHERE id=$1 AND deleted=0",
+            )
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| AppError::internal("failed to read owner dept"))?
+            .flatten()
+        }
+        _ => None,
+    };
+    let dept_id = match owner_dept {
+        Some(id) => Some(id),
+        None => crate::dept::resolve_user_dept_id(pool, operator, tenant_id).await,
+    };
+    if let (Some(dept_id), Some(object)) = (dept_id, payload.as_object_mut()) {
+        object.insert("deptId".to_string(), Value::from(dept_id));
+    }
+    Ok(())
 }
 async fn app_delete(
     State(s): State<InfraState>,

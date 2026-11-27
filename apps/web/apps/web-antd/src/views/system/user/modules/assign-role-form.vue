@@ -7,6 +7,7 @@ import { message } from 'ant-design-vue';
 
 import { useVbenForm } from '#/adapter/form';
 import { assignUserRole, getUserRoleList } from '#/api/system/permission';
+import { getSimpleRoleList } from '#/api/system/role';
 import { $t } from '#/locales';
 
 import { useAssignRoleFormSchema } from '../data';
@@ -59,6 +60,24 @@ const [Modal, modalApi] = useVbenModal({
     modalApi.lock();
     try {
       const roleIds = await getUserRoleList(data.id);
+      // 角色选项按挂载规则过滤：只展示可分配给该用户部门的角色，
+      // 并集其已持有角色（避免编辑视图出现幽灵 id）。
+      await formApi.updateSchema([
+        {
+          fieldName: 'roleIds',
+          componentProps: {
+            api: () =>
+              getSimpleRoleList({
+                assignableDeptId: data.deptId ?? 0,
+                includeUserHeld: data.id,
+              }),
+            labelField: 'name',
+            valueField: 'id',
+            mode: 'multiple',
+            placeholder: '请选择角色',
+          },
+        },
+      ]);
       // 设置到 values
       await formApi.setValues({
         ...data,

@@ -28,8 +28,8 @@ export namespace SystemUserApi {
   }
 }
 
-/** 查询用户管理列表 */
-export function getUserPage(params: PageParam) {
+/** 查询用户管理列表（keyword 模糊检索 username/nickname 等关键字；userIds 为逗号分隔的用户 ID） */
+export function getUserPage(params: PageParam & { keyword?: string; userIds?: string }) {
   return requestClient.get<PageResult<SystemUserApi.User>>(
     '/system/user/page',
     { params },

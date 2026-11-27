@@ -245,6 +245,44 @@ pub struct UpdateApprovalRuleRequest {
     pub rule: CreateApprovalRuleRequest,
 }
 
+/// VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。
+/// 绑定以 dept_ids 全量重建（create/update 同事务内替换）。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateVlanRequest {
+    pub name: String,
+    pub vlan_id: i32,
+    pub cidr: String,
+    #[serde(default)]
+    pub gateway: String,
+    #[serde(default)]
+    pub reserved_ranges: String,
+    #[serde(default)]
+    pub dept_ids: Vec<i64>,
+    #[serde(default)]
+    pub status: i16,
+    pub remarks: Option<String>,
+}
+
+update_request!(UpdateVlanRequest, CreateVlanRequest);
+
+/// 人工释放预留地址（误分配兜底）：仅 reserved 可释放。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleaseIpAllocationRequest {
+    pub id: i64,
+    pub comment: Option<String>,
+}
+
+/// 配置步人工改址：新地址必须仍在该 VLAN 网段内且未被占用。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateIpAllocationRequest {
+    pub id: i64,
+    pub ip_address: String,
+    pub comment: Option<String>,
+}
+
 impl Default for InfraCapability {
     fn default() -> Self {
         Self {

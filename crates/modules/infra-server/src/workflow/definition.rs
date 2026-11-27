@@ -631,7 +631,7 @@ async fn flow_node_types(
             "type": "auto", "name": "自动动作", "icon": "zap", "color": "#1677ff",
             "fields": [
                 { "key": "action", "label": "动作", "widget": "select", "required": true,
-                  "options": ["http_request", "start_flow", "firewall_push", "trigger_scan", "create_ticket", "set_context", "ticket_approve", "ticket_provision", "ticket_deliver"] },
+                  "options": ["http_request", "start_flow", "firewall_push", "trigger_scan", "create_ticket", "set_context", "check_risk_port", "allocate_terminal_ip", "register_terminal", "update_terminal", "ticket_approve", "ticket_provision", "ticket_deliver"] },
                 { "key": "params", "label": "参数 JSON", "widget": "json_editor" }
             ]
         }),

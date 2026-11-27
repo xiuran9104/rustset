@@ -2,7 +2,7 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { SystemTenantApi } from '#/api/system/tenant';
 
-import { ref } from 'vue';
+import { reactive, ref } from 'vue';
 
 import { confirm, DocAlert, Page, useVbenModal } from '@vben/common-ui';
 import { downloadFileFromBlobPart, isEmpty } from '@vben/utils';
@@ -14,9 +14,12 @@ import {
   deleteTenant,
   deleteTenantList,
   exportTenant,
+  getTenantAdminUser,
   getTenantPage,
   importTenantCsv,
+  resetTenantAdminPassword,
   tenantImportTemplate,
+  updateTenantAdminUser,
 } from '#/api/system/tenant';
 import { $t } from '#/locales';
 
@@ -33,6 +36,72 @@ const [NetZoneModal, netZoneModalApi] = useVbenModal({
   connectedComponent: NetZone,
   destroyOnClose: true,
 });
+
+/* ---------- 管理员账号（平台救援通道）：查看 / 改资料 / 重置密码 ----------
+ * 用户管理按租户隔离，平台超管只能经此入口托管各租户的引导管理员；
+ * 引导管理员本身不可删除（随租户删除级联移除）。 */
+const adminVisible = ref(false);
+const adminSaving = ref(false);
+const adminTenantId = ref(0);
+const adminTenantName = ref('');
+const adminForm = reactive({
+  email: '',
+  mobile: '',
+  nickname: '',
+  status: 0,
+  username: '',
+});
+const resetPassword = ref('');
+
+async function openAdmin(row: SystemTenantApi.Tenant) {
+  adminTenantId.value = row.id!;
+  adminTenantName.value = row.name;
+  resetPassword.value = '';
+  adminVisible.value = true;
+  try {
+    const admin = await getTenantAdminUser(row.id!);
+    Object.assign(adminForm, admin);
+  } catch (error: any) {
+    adminVisible.value = false;
+    message.error(error?.message ?? '该租户未生成管理员账号');
+  }
+}
+
+async function saveAdmin() {
+  adminSaving.value = true;
+  try {
+    await updateTenantAdminUser({
+      email: adminForm.email,
+      mobile: adminForm.mobile,
+      nickname: adminForm.nickname,
+      status: adminForm.status,
+      tenantId: adminTenantId.value,
+    });
+    message.success('管理员资料已更新');
+  } catch (error: any) {
+    message.error(error?.message ?? '更新失败');
+  } finally {
+    adminSaving.value = false;
+  }
+}
+
+async function handleResetPassword() {
+  const password = resetPassword.value.trim();
+  if (!password) {
+    message.warning('请填写新密码');
+    return;
+  }
+  adminSaving.value = true;
+  try {
+    await resetTenantAdminPassword(adminTenantId.value, password);
+    resetPassword.value = '';
+    message.success('密码已重置，原登录令牌已失效');
+  } catch (error: any) {
+    message.error(error?.message ?? '重置失败');
+  } finally {
+    adminSaving.value = false;
+  }
+}
 
 /** 刷新表格 */
 function handleRefresh() {
@@ -202,6 +271,13 @@ const [Grid, gridApi] = useVbenVxeGrid({
         <TableAction
           :actions="[
             {
+              label: '管理员',
+              type: 'link',
+              icon: ACTION_ICON.VIEW,
+              auth: ['system:tenant:query'],
+              onClick: openAdmin.bind(null, row),
+            },
+            {
               label: '网段',
               type: 'link',
               icon: 'lucide:network',
@@ -230,5 +306,62 @@ const [Grid, gridApi] = useVbenVxeGrid({
         />
       </template>
     </Grid>
+
+    <!-- 管理员账号（平台救援通道）：查看/改资料/重置密码 -->
+    <a-modal
+      v-model:open="adminVisible"
+      :title="`租户管理员：${adminTenantName}`"
+      :footer="null"
+      width="520px"
+    >
+      <a-form layout="vertical">
+        <a-form-item label="账号">
+          <a-input :value="adminForm.username" disabled />
+        </a-form-item>
+        <a-form-item label="昵称">
+          <a-input v-model:value="adminForm.nickname" />
+        </a-form-item>
+        <a-form-item label="手机号">
+          <a-input v-model:value="adminForm.mobile" />
+        </a-form-item>
+        <a-form-item label="邮箱">
+          <a-input v-model:value="adminForm.email" />
+        </a-form-item>
+        <a-form-item label="状态">
+          <a-select v-model:value="adminForm.status">
+            <a-select-option :value="0">开启</a-select-option>
+            <a-select-option :value="1">停用（停用后该租户将无人可登录，用于冻结）</a-select-option>
+          </a-select>
+        </a-form-item>
+        <div class="flex justify-end">
+          <a-button
+            :loading="adminSaving"
+            type="primary"
+            @click="saveAdmin"
+            v-access:code="['system:tenant:update']"
+          >
+            保存资料
+          </a-button>
+        </div>
+        <a-divider class="my-3" orientation="left">重置密码</a-divider>
+        <a-form-item
+          label="新密码"
+          extra="该管理员忘记密码时的平台救援路径；重置后其现有登录立即失效"
+        >
+          <a-input-password v-model:value="resetPassword" placeholder="新密码" />
+        </a-form-item>
+        <div class="flex justify-end">
+          <a-button
+            :loading="adminSaving"
+            danger
+            type="primary"
+            @click="handleResetPassword"
+            v-access:code="['system:tenant:update-password']"
+          >
+            重置密码
+          </a-button>
+        </div>
+      </a-form>
+    </a-modal>
   </Page>
 </template>

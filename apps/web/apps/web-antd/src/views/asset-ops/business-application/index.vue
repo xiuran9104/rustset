@@ -7,7 +7,7 @@ import { onActivated, onMounted, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 
-import { message } from 'ant-design-vue';
+import { Card, message } from 'ant-design-vue';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import {
@@ -21,6 +21,8 @@ import {
 import { getCloudResourceList } from '#/api/scan/cloud-resource';
 import { getPhysicalResourceList } from '#/api/scan/physical-resource';
 import { getSimpleUserList } from '#/api/system/user';
+import { DeptTreeSelect } from '#/views/system/dept/components';
+import { useDeptTreeFilter } from '../composables/useDeptTreeFilter';
 
 interface App {
   description?: string;
@@ -62,7 +64,15 @@ function assetCount(
 
 const activeTab = ref('active');
 
-// 业务应用后端为全量 list 接口：query 内按归档状态（tab）+ 关键字过滤后切片分页。
+/* ---------- 部门树筛选（0083，同用户管理交互：本部门 + 子孙） ---------- */
+const { matchesDept, selectDept } = useDeptTreeFilter();
+async function handleDeptSelect(dept?: any) {
+  await selectDept(dept);
+  gridApi.query();
+}
+
+// 业务应用后端为全量 list 接口：query 内按部门子树 + 归档状态（tab）+
+// 关键字过滤后切片分页（行经 compat 转下划线键：部门字段为 dept_id）。
 async function queryApps(
   { page }: { page: { currentPage: number; pageSize: number } },
   formValues: Record<string, unknown>,
@@ -73,6 +83,7 @@ async function queryApps(
     .toLowerCase();
   const wantedStatus = activeTab.value === 'active' ? 0 : 1;
   const filtered = all.filter((item) => {
+    if (!matchesDept(item, 'dept_id')) return false;
     if ((item.status ?? 0) !== wantedStatus) return false;
     if (!keyword) return true;
     return [item.name, item.description]
@@ -210,11 +221,16 @@ async function addEp() {
 
 <template>
   <Page auto-content-height>
-    <a-tabs v-model:active-key="activeTab" size="small" @change="gridApi.query()">
-      <a-tab-pane key="active" tab="在用" />
-      <a-tab-pane key="archived" tab="已归档" />
-    </a-tabs>
-    <Grid table-title="业务应用">
+    <div class="flex h-full w-full">
+      <Card class="mr-4 h-full w-1/6">
+        <DeptTreeSelect @select="handleDeptSelect" />
+      </Card>
+      <div class="w-5/6">
+        <a-tabs v-model:active-key="activeTab" size="small" @change="gridApi.query()">
+          <a-tab-pane key="active" tab="在用" />
+          <a-tab-pane key="archived" tab="已归档" />
+        </a-tabs>
+        <Grid table-title="业务应用">
       <template #toolbar-tools>
         <TableAction
           :actions="[
@@ -278,6 +294,8 @@ async function addEp() {
         />
       </template>
     </Grid>
+      </div>
+    </div>
 
     <a-modal
       v-model:open="modalVisible"

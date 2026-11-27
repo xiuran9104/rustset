@@ -32,7 +32,7 @@ function handleRefresh() {
 /** 导出表格 */
 async function handleExport() {
   const data = await exportApiErrorLog(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: 'API 错误日志.xls', source: data });
+  downloadFileFromBlobPart({ fileName: 'API 错误日志.xlsx', source: data });
 }
 
 /** 查看 API 错误日志详情 */

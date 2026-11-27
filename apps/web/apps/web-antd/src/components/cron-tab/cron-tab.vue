@@ -1,24 +1,20 @@
 <script lang="ts" setup>
 import type { PropType } from 'vue';
 
-import type { CronData, CronValue, ShortcutsType } from './types';
+import type { CronValue, ShortcutsType } from './types';
 
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 
-import {
-  Button,
-  Form,
-  Input,
-  InputNumber,
-  message,
-  Modal,
-  RadioButton,
-  RadioGroup,
-  Select,
-  Tabs,
-} from 'ant-design-vue';
+import { Button, Input, message, Modal, Select, Tabs } from 'ant-design-vue';
 
-import { CronDataDefault, CronValueDefault } from './types';
+import DayPanel from './components/day-panel.vue';
+import HourPanel from './components/hour-panel.vue';
+import MinutePanel from './components/minute-panel.vue';
+import MonthPanel from './components/month-panel.vue';
+import SecondPanel from './components/second-panel.vue';
+import WeekPanel from './components/week-panel.vue';
+import YearPanel from './components/year-panel.vue';
+import { CronValueDefault } from './types';
 
 defineOptions({ name: 'Crontab' });
 
@@ -40,7 +36,6 @@ const dialogVisible = ref(false);
 
 const cronValue = reactive<CronValue>(CronValueDefault);
 
-const data = reactive<CronData>(CronDataDefault);
 const value_second = computed(() => {
   const v = cronValue.second;
   switch (v.type) {
@@ -450,61 +445,7 @@ function inputChange() {
               <h4>{{ value_second }}</h4>
             </div>
           </template>
-          <Form>
-            <Form.Item label="类型">
-              <RadioGroup v-model:value="cronValue.second.type">
-                <RadioButton value="0">任意值</RadioButton>
-                <RadioButton value="1">范围</RadioButton>
-                <RadioButton value="2">间隔</RadioButton>
-                <RadioButton value="3">指定</RadioButton>
-              </RadioGroup>
-            </Form.Item>
-            <Form.Item v-if="cronValue.second.type === '1'" label="范围">
-              <InputNumber
-                v-model:value="cronValue.second.range.start"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-              <span style="padding: 0 15px">-</span>
-              <InputNumber
-                v-model:value="cronValue.second.range.end"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-            </Form.Item>
-            <Form.Item v-if="cronValue.second.type === '2'" label="间隔">
-              <InputNumber
-                v-model:value="cronValue.second.loop.start"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-              秒开始，每
-              <InputNumber
-                v-model:value="cronValue.second.loop.end"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-              秒执行一次
-            </Form.Item>
-            <Form.Item v-if="cronValue.second.type === '3'" label="指定">
-              <Select
-                v-model:value="cronValue.second.appoint"
-                mode="multiple"
-                style="width: 100%"
-              >
-                <Select.Option
-                  v-for="(item, index) in data.second"
-                  :key="index"
-                  :label="item"
-                  :value="item"
-                />
-              </Select>
-            </Form.Item>
-          </Form>
+          <SecondPanel v-model:value="cronValue.second" />
         </Tabs.TabPane>
 
         <Tabs.TabPane key="minute">
@@ -514,61 +455,7 @@ function inputChange() {
               <h4>{{ value_minute }}</h4>
             </div>
           </template>
-          <Form>
-            <Form.Item label="类型">
-              <RadioGroup v-model:value="cronValue.minute.type">
-                <RadioButton value="0">任意值</RadioButton>
-                <RadioButton value="1">范围</RadioButton>
-                <RadioButton value="2">间隔</RadioButton>
-                <RadioButton value="3">指定</RadioButton>
-              </RadioGroup>
-            </Form.Item>
-            <Form.Item v-if="cronValue.minute.type === '1'" label="范围">
-              <InputNumber
-                v-model:value="cronValue.minute.range.start"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-              <span style="padding: 0 15px">-</span>
-              <InputNumber
-                v-model:value="cronValue.minute.range.end"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-            </Form.Item>
-            <Form.Item v-if="cronValue.minute.type === '2'" label="间隔">
-              <InputNumber
-                v-model:value="cronValue.minute.loop.start"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-              分钟开始，每
-              <InputNumber
-                v-model:value="cronValue.minute.loop.end"
-                :max="59"
-                :min="0"
-                controls-position="right"
-              />
-              分钟执行一次
-            </Form.Item>
-            <Form.Item v-if="cronValue.minute.type === '3'" label="指定">
-              <Select
-                v-model:value="cronValue.minute.appoint"
-                mode="multiple"
-                style="width: 100%"
-              >
-                <Select.Option
-                  v-for="(item, index) in data.minute"
-                  :key="index"
-                  :label="item"
-                  :value="item"
-                />
-              </Select>
-            </Form.Item>
-          </Form>
+          <MinutePanel v-model:value="cronValue.minute" />
         </Tabs.TabPane>
 
         <Tabs.TabPane key="hour">
@@ -578,61 +465,7 @@ function inputChange() {
               <h4>{{ value_hour }}</h4>
             </div>
           </template>
-          <Form>
-            <Form.Item label="类型">
-              <RadioGroup v-model:value="cronValue.hour.type">
-                <RadioButton value="0">任意值</RadioButton>
-                <RadioButton value="1">范围</RadioButton>
-                <RadioButton value="2">间隔</RadioButton>
-                <RadioButton value="3">指定</RadioButton>
-              </RadioGroup>
-            </Form.Item>
-            <Form.Item v-if="cronValue.hour.type === '1'" label="范围">
-              <InputNumber
-                v-model:value="cronValue.hour.range.start"
-                :max="23"
-                :min="0"
-                controls-position="right"
-              />
-              <span style="padding: 0 15px">-</span>
-              <InputNumber
-                v-model:value="cronValue.hour.range.end"
-                :max="23"
-                :min="0"
-                controls-position="right"
-              />
-            </Form.Item>
-            <Form.Item v-if="cronValue.hour.type === '2'" label="间隔">
-              <InputNumber
-                v-model:value="cronValue.hour.loop.start"
-                :max="23"
-                :min="0"
-                controls-position="right"
-              />
-              小时开始，每
-              <InputNumber
-                v-model:value="cronValue.hour.loop.end"
-                :max="23"
-                :min="0"
-                controls-position="right"
-              />
-              小时执行一次
-            </Form.Item>
-            <Form.Item v-if="cronValue.hour.type === '3'" label="指定">
-              <Select
-                v-model:value="cronValue.hour.appoint"
-                mode="multiple"
-                style="width: 100%"
-              >
-                <Select.Option
-                  v-for="(item, index) in data.hour"
-                  :key="index"
-                  :label="item"
-                  :value="item"
-                />
-              </Select>
-            </Form.Item>
-          </Form>
+          <HourPanel v-model:value="cronValue.hour" />
         </Tabs.TabPane>
 
         <Tabs.TabPane key="day">
@@ -642,63 +475,7 @@ function inputChange() {
               <h4>{{ value_day }}</h4>
             </div>
           </template>
-          <Form>
-            <Form.Item label="类型">
-              <RadioGroup v-model:value="cronValue.day.type">
-                <RadioButton value="0">任意值</RadioButton>
-                <RadioButton value="1">范围</RadioButton>
-                <RadioButton value="2">间隔</RadioButton>
-                <RadioButton value="3">指定</RadioButton>
-                <RadioButton value="4">本月最后一天</RadioButton>
-                <RadioButton value="5">不指定</RadioButton>
-              </RadioGroup>
-            </Form.Item>
-            <Form.Item v-if="cronValue.day.type === '1'" label="范围">
-              <InputNumber
-                v-model:value="cronValue.day.range.start"
-                :max="31"
-                :min="1"
-                controls-position="right"
-              />
-              <span style="padding: 0 15px">-</span>
-              <InputNumber
-                v-model:value="cronValue.day.range.end"
-                :max="31"
-                :min="1"
-                controls-position="right"
-              />
-            </Form.Item>
-            <Form.Item v-if="cronValue.day.type === '2'" label="间隔">
-              <InputNumber
-                v-model:value="cronValue.day.loop.start"
-                :max="31"
-                :min="1"
-                controls-position="right"
-              />
-              号开始，每
-              <InputNumber
-                v-model:value="cronValue.day.loop.end"
-                :max="31"
-                :min="1"
-                controls-position="right"
-              />
-              天执行一次
-            </Form.Item>
-            <Form.Item v-if="cronValue.day.type === '3'" label="指定">
-              <Select
-                v-model:value="cronValue.day.appoint"
-                mode="multiple"
-                style="width: 100%"
-              >
-                <Select.Option
-                  v-for="(item, index) in data.day"
-                  :key="index"
-                  :label="item"
-                  :value="item"
-                />
-              </Select>
-            </Form.Item>
-          </Form>
+          <DayPanel v-model:value="cronValue.day" />
         </Tabs.TabPane>
 
         <Tabs.TabPane key="month">
@@ -708,61 +485,7 @@ function inputChange() {
               <h4>{{ value_month }}</h4>
             </div>
           </template>
-          <Form>
-            <Form.Item label="类型">
-              <RadioGroup v-model:value="cronValue.month.type">
-                <RadioButton value="0">任意值</RadioButton>
-                <RadioButton value="1">范围</RadioButton>
-                <RadioButton value="2">间隔</RadioButton>
-                <RadioButton value="3">指定</RadioButton>
-              </RadioGroup>
-            </Form.Item>
-            <Form.Item v-if="cronValue.month.type === '1'" label="范围">
-              <InputNumber
-                v-model:value="cronValue.month.range.start"
-                :max="12"
-                :min="1"
-                controls-position="right"
-              />
-              <span style="padding: 0 15px">-</span>
-              <InputNumber
-                v-model:value="cronValue.month.range.end"
-                :max="12"
-                :min="1"
-                controls-position="right"
-              />
-            </Form.Item>
-            <Form.Item v-if="cronValue.month.type === '2'" label="间隔">
-              <InputNumber
-                v-model:value="cronValue.month.loop.start"
-                :max="12"
-                :min="1"
-                controls-position="right"
-              />
-              月开始，每
-              <InputNumber
-                v-model:value="cronValue.month.loop.end"
-                :max="12"
-                :min="1"
-                controls-position="right"
-              />
-              月执行一次
-            </Form.Item>
-            <Form.Item v-if="cronValue.month.type === '3'" label="指定">
-              <Select
-                v-model:value="cronValue.month.appoint"
-                mode="multiple"
-                style="width: 100%"
-              >
-                <Select.Option
-                  v-for="(item, index) in data.month"
-                  :key="index"
-                  :label="item"
-                  :value="item"
-                />
-              </Select>
-            </Form.Item>
-          </Form>
+          <MonthPanel v-model:value="cronValue.month" />
         </Tabs.TabPane>
 
         <Tabs.TabPane key="week">
@@ -772,80 +495,7 @@ function inputChange() {
               <h4>{{ value_week }}</h4>
             </div>
           </template>
-          <Form>
-            <Form.Item label="类型">
-              <RadioGroup v-model:value="cronValue.week.type">
-                <RadioButton value="0">任意值</RadioButton>
-                <RadioButton value="1">范围</RadioButton>
-                <RadioButton value="2">间隔</RadioButton>
-                <RadioButton value="3">指定</RadioButton>
-                <RadioButton value="4">本月最后一周</RadioButton>
-                <RadioButton value="5">不指定</RadioButton>
-              </RadioGroup>
-            </Form.Item>
-            <Form.Item v-if="cronValue.week.type === '1'" label="范围">
-              <Select v-model:value="cronValue.week.range.start">
-                <Select.Option
-                  v-for="(item, index) in data.week"
-                  :key="index"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </Select>
-              <span style="padding: 0 15px">-</span>
-              <Select v-model:value="cronValue.week.range.end">
-                <Select.Option
-                  v-for="(item, index) in data.week"
-                  :key="index"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </Select>
-            </Form.Item>
-            <Form.Item v-if="cronValue.week.type === '2'" label="间隔">
-              第
-              <InputNumber
-                v-model:value="cronValue.week.loop.start"
-                :max="4"
-                :min="1"
-                controls-position="right"
-              />
-              周的星期
-              <Select v-model:value="cronValue.week.loop.end">
-                <Select.Option
-                  v-for="(item, index) in data.week"
-                  :key="index"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </Select>
-              执行一次
-            </Form.Item>
-            <Form.Item v-if="cronValue.week.type === '3'" label="指定">
-              <Select
-                v-model:value="cronValue.week.appoint"
-                mode="multiple"
-                style="width: 100%"
-              >
-                <Select.Option
-                  v-for="(item, index) in data.week"
-                  :key="index"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </Select>
-            </Form.Item>
-            <Form.Item v-if="cronValue.week.type === '4'" label="最后一周">
-              <Select v-model:value="cronValue.week.last">
-                <Select.Option
-                  v-for="(item, index) in data.week"
-                  :key="index"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </Select>
-            </Form.Item>
-          </Form>
+          <WeekPanel v-model:value="cronValue.week" />
         </Tabs.TabPane>
 
         <Tabs.TabPane key="year">
@@ -855,55 +505,7 @@ function inputChange() {
               <h4>{{ value_year }}</h4>
             </div>
           </template>
-          <Form>
-            <Form.Item label="类型">
-              <RadioGroup v-model:value="cronValue.year.type">
-                <RadioButton value="-1">忽略</RadioButton>
-                <RadioButton value="0">任意值</RadioButton>
-                <RadioButton value="1">范围</RadioButton>
-                <RadioButton value="2">间隔</RadioButton>
-                <RadioButton value="3">指定</RadioButton>
-              </RadioGroup>
-            </Form.Item>
-            <Form.Item v-if="cronValue.year.type === '1'" label="范围">
-              <InputNumber
-                v-model:value="cronValue.year.range.start"
-                controls-position="right"
-              />
-              <span style="padding: 0 15px">-</span>
-              <InputNumber
-                v-model:value="cronValue.year.range.end"
-                controls-position="right"
-              />
-            </Form.Item>
-            <Form.Item v-if="cronValue.year.type === '2'" label="间隔">
-              <InputNumber
-                v-model:value="cronValue.year.loop.start"
-                controls-position="right"
-              />
-              年开始，每
-              <InputNumber
-                v-model:value="cronValue.year.loop.end"
-                :min="1"
-                controls-position="right"
-              />
-              年执行一次
-            </Form.Item>
-            <Form.Item v-if="cronValue.year.type === '3'" label="指定">
-              <Select
-                v-model:value="cronValue.year.appoint"
-                mode="multiple"
-                style="width: 100%"
-              >
-                <Select.Option
-                  v-for="(item, index) in data.year"
-                  :key="index"
-                  :label="item"
-                  :value="item"
-                />
-              </Select>
-            </Form.Item>
-          </Form>
+          <YearPanel v-model:value="cronValue.year" />
         </Tabs.TabPane>
       </Tabs>
     </div>

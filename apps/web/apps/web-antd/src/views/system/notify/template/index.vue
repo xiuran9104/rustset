@@ -40,7 +40,7 @@ function handleRefresh() {
 /** 导出表格 */
 async function handleExport() {
   const data = await exportNotifyTemplate(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: '站内信模板.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '站内信模板.xlsx', source: data });
 }
 
 /** 创建站内信模板 */

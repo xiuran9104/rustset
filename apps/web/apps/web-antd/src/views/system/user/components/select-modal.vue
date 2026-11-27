@@ -95,11 +95,11 @@ const [Modal, modalApi] = useVbenModal({
       // 设置已选用户
       if (data.userIds?.length) {
         selectedUserIds.value = data.userIds.map(String);
-        // 加载已选用户的完整信息  TODO   目前接口暂不支持 多个用户ID 查询， 需要后端支持
+        // 加载已选用户的完整信息（后端支持 userIds 批量查询）
         const { list } = await getUserPage({
           pageNo: 1,
           pageSize: 100, // 临时使用固定值确保能加载所有已选用户
-          userIds: data.userIds,
+          userIds: data.userIds.join(','),
         });
         // 使用 Map 来去重，以用户 ID 为 key
         const userMap = new Map(userList.value.map((user) => [user.id, user]));
@@ -193,7 +193,7 @@ async function loadUserData(pageNo: number, pageSize: number) {
       pageNo,
       pageSize,
       deptId: selectedDeptId.value,
-      username: leftListState.value.searchValue || undefined,
+      keyword: leftListState.value.searchValue || undefined,
     });
 
     leftListState.value.dataSource = list;

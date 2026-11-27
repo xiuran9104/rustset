@@ -50,3 +50,21 @@ export async function deleteDept(id: number) {
 export async function deleteDeptList(ids: number[]) {
   return requestClient.delete(`/system/dept/delete-list?ids=${ids.join(',')}`);
 }
+
+/** 下载部门导入模板 */
+export function importDeptTemplate() {
+  return requestClient.download('/system/dept/get-import-template');
+}
+
+/** 导入部门（按「部门路径」定位，如 深圳总公司/研发部门；缺失上级自动创建） */
+export function importDept(file: File, updateSupport: boolean) {
+  return requestClient.upload('/system/dept/import', {
+    file,
+    updateSupport,
+  });
+}
+
+/** 导出部门（首列为部门路径，导出文件可直接再导入） */
+export function exportDept() {
+  return requestClient.download('/system/dept/export-excel');
+}

@@ -248,12 +248,59 @@ async fn terminal_list(
 
 /// 终端台账直改（编辑弹窗）：低风险字段管理语义；入网/退役/换人等
 /// 高风险变更走「终端变更申请流程」（操作列"工单"按钮）。
+/// 分配 IP 与 VLAN 地址池的占用状态绑定，直改一律拒绝（0078）；
+/// 部门按 id 定位（0082）：deptId 优先（树选择，名字由 id 反查），
+/// 未带 id 时按名解析兜底（重名保留原值）。
 async fn terminal_update(
     State(state): State<InfraState>,
     user: CurrentUser,
-    Json(p): Json<Value>,
+    Json(mut p): Json<Value>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     let tenant = TenantContext::from_user(&user)?;
+    if let Some(object) = p.as_object_mut() {
+        if let Some(dept_id) = object
+            .get("deptId")
+            .and_then(Value::as_i64)
+            .filter(|id| *id > 0)
+        {
+            let name = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT name FROM system_dept WHERE id=$1 AND tenant_id IN ($2, 0) AND deleted=0",
+            )
+            .bind(dept_id)
+            .bind(tenant.id())
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|_| AppError::internal("failed to read dept"))?
+            .flatten();
+            match name {
+                Some(name) => {
+                    object.insert("department".to_string(), Value::String(name));
+                }
+                None => return Err(AppError::bad_request("目标部门不存在")),
+            }
+        } else if let Some(department) = object
+            .get("department")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            if let Some(dept_id) =
+                crate::dept::resolve_dept_id_by_name(&state.pool, tenant.id(), department).await
+            {
+                object.insert("deptId".to_string(), Value::from(dept_id));
+            }
+        }
+    }
+    if p
+        .as_object_mut()
+        .map(|object| object.remove("ipAddress").is_some())
+        .unwrap_or(false)
+    {
+        tracing::warn!(operator = %user.username, "terminal_update: ipAddress change rejected (use terminal change flow)");
+        return Err(AppError::bad_request(
+            "分配 IP 不能直改，请通过「终端变更申请流程」换址",
+        ));
+    }
     let _ = user;
     repository::update(&state.pool, TERMINAL, &tenant, p).await
 }

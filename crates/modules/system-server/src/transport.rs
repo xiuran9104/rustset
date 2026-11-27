@@ -6,6 +6,7 @@ use axum::{
     middleware::from_fn_with_state,
 };
 use rustset_framework_database::DbPool;
+use sqlx::Row;
 use rustset_framework_common::ApiResponse;
 use rustset_framework_security::{CurrentUser, DataScope, authenticate};
 use rustset_framework_web::AppError;
@@ -202,6 +203,62 @@ struct AuthorizedMenuRow {
     always_show: bool,
 }
 
+/// 补齐祖先目录：授权/套餐可能只含页面，目录是菜单树的载体（无
+/// permission、纯结构），缺目录时子节点成孤儿、build_menu_tree 渲染不上。
+/// 对结果集做祖先闭包，缺的目录行按同结构查回并追加。
+async fn with_ancestor_menus(
+    pool: &DbPool,
+    rows: Vec<AuthorizedMenuRow>,
+) -> Result<Vec<AuthorizedMenuRow>, AppError> {
+    let parent_edges: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT id, parent_id FROM system_menu WHERE deleted = 0")
+            .fetch_all(pool)
+            .await
+            .map_err(|_| AppError::internal("failed to read menu tree"))?;
+    let parent_of: std::collections::HashMap<i64, i64> = parent_edges.into_iter().collect();
+    let mut known: std::collections::HashSet<i64> =
+        rows.iter().map(|row| row.id).collect();
+    let mut missing: Vec<i64> = Vec::new();
+    for row in &rows {
+        let mut cursor = row.id;
+        for _ in 0..16 {
+            let Some(parent) = parent_of.get(&cursor).copied() else {
+                break;
+            };
+            if parent == 0 {
+                break;
+            }
+            if !known.insert(parent) {
+                break; // 祖先已在（其祖先必然已覆盖）
+            }
+            missing.push(parent);
+            cursor = parent;
+        }
+    }
+    if missing.is_empty() {
+        return Ok(rows);
+    }
+    let placeholders = rustset_framework_database::expand_in_placeholders(&missing, 1);
+    let sql = sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT m.id, m.parent_id, m.sort, m.name, m.path, m.component,
+                m.component_name, m.active_menu_id, m.icon, m.visible,
+                m.keep_alive, m.always_show
+         FROM system_menu m
+         WHERE m.deleted = 0 AND m.status = 0 AND m.id IN ({placeholders})"
+    ));
+    let mut query = sqlx::query_as::<_, AuthorizedMenuRow>(sql);
+    for id in &missing {
+        query = query.bind(*id);
+    }
+    let ancestor_rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(|_| AppError::internal("failed to load ancestor menus"))?;
+    let mut rows = rows;
+    rows.extend(ancestor_rows);
+    Ok(rows)
+}
+
 async fn authorized_menus(
     pool: &DbPool,
     user_id: &str,
@@ -231,6 +288,26 @@ async fn authorized_menus(
                          WHERE owner_rm.role_id = r.id
                            AND owner_rm.menu_id = m.active_menu_id
                            AND owner_rm.deleted = 0
+                     )
+                 )
+                 -- 租户管理员：菜单直接由套餐推导（单一数据源，不依赖
+                 -- role_menu 快照；套餐调整即时生效）。
+                 OR (
+                     r.code = 'tenant_admin'
+                     AND EXISTS (
+                         SELECT 1
+                         FROM jsonb_array_elements_text(package.menu_ids::jsonb) ta(menu_id)
+                         WHERE ta.menu_id::bigint = m.id
+                     )
+                 )
+                 OR (
+                     r.code = 'tenant_admin'
+                     AND m.visible = false
+                     AND m.active_menu_id IS NOT NULL
+                     AND EXISTS (
+                         SELECT 1
+                         FROM jsonb_array_elements_text(package.menu_ids::jsonb) ta(menu_id)
+                         WHERE ta.menu_id::bigint = m.active_menu_id
                      )
                  )
              )
@@ -265,10 +342,8 @@ async fn permission_info(
     user: CurrentUser,
     State(state): State<SystemState>,
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
-    let profile = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object(
-                    'id', id, 'nickname', nickname, 'avatar', avatar,
-                    'deptId', dept_id, 'username', username, 'email', email)
+    let profile_row = sqlx::query(
+        "SELECT id, nickname, avatar, dept_id, username, email, tenant_id
          FROM system_users
          WHERE identity_uuid = $1 AND deleted = 0
          ORDER BY id
@@ -277,19 +352,34 @@ async fn permission_info(
     .bind(uuid::Uuid::parse_str(&user.user_id).unwrap_or_default())
     .fetch_optional(&state.pool)
     .await
-    .map_err(|_| AppError::internal("failed to load user profile"))?
-    .unwrap_or_else(|| {
-        json!({
-            "id": user.user_id,
-            "nickname": user.username,
-            "avatar": "",
-            "deptId": null,
-            "username": user.username,
-            "email": ""
-        })
+    .map_err(|_| AppError::internal("failed to load user profile"))?;
+    let row = profile_row.as_ref();
+    let profile = json!({
+        "id": row.map(|r| r.get::<i64, _>("id")).unwrap_or_default(),
+        "nickname": row.map(|r| r.get::<String, _>("nickname")).unwrap_or_else(|| user.username.clone()),
+        "avatar": row.and_then(|r| r.get::<Option<String>, _>("avatar")).unwrap_or_default(),
+        "deptId": row.and_then(|r| r.get::<Option<i64>, _>("dept_id")),
+        "username": row.map(|r| r.get::<String, _>("username")).unwrap_or_else(|| user.username.clone()),
+        "email": row.and_then(|r| r.get::<Option<String>, _>("email")).unwrap_or_default(),
     });
 
-    let menus = authorized_menus(&state.pool, &user.user_id).await?;
+    // 租户访问视角：请求头 visit-tenant-id 生效时 CurrentUser.tenant_id 已被
+    // 中间件改写为目标租户。此时菜单按目标租户的套餐出（访问者看该租户
+    // 买了什么，超管的全部菜单旁路不生效）；本租户则照常按本人角色算。
+    let own_tenant = row.and_then(|r| r.get::<Option<i64>, _>("tenant_id"));
+    let active_tenant = user
+        .tenant_id
+        .as_deref()
+        .and_then(|id| id.parse::<i64>().ok());
+    let menus = match (active_tenant, own_tenant) {
+        (Some(active), Some(own)) if active != own => {
+            visit_scoped_menus(&state.pool, active).await?
+        }
+        _ => authorized_menus(&state.pool, &user.user_id).await?,
+    };
+    // 目录是菜单树的载体：授权/套餐只含页面时向上补齐祖先目录，
+    // 否则 build_menu_tree 挂不上子节点（侧边栏缺目录）。
+    let menus = with_ancestor_menus(&state.pool, menus).await?;
 
     let menu_tree = build_menu_tree(&menus, 0);
     let permissions = user
@@ -303,6 +393,43 @@ async fn permission_info(
         "permissions": permissions,
         "menus": menu_tree
     }))))
+}
+
+/// 租户访问视角的菜单：目标租户套餐内的可见菜单（含隐藏的详情子页）。
+/// 与 authorized_menus 的套餐过滤同构，但不走访问者角色（超管旁路不生效）。
+async fn visit_scoped_menus(
+    pool: &DbPool,
+    tenant_id: i64,
+) -> Result<Vec<AuthorizedMenuRow>, AppError> {
+    sqlx::query_as::<_, AuthorizedMenuRow>(
+        "SELECT DISTINCT m.id, m.parent_id, m.sort, m.name, m.path, m.component,
+                m.component_name, m.active_menu_id, m.icon, m.visible,
+                m.keep_alive, m.always_show
+         FROM system_tenant t
+         LEFT JOIN system_tenant_package package
+           ON package.id = t.package_id AND package.deleted = 0 AND package.status = 0
+         JOIN system_menu m ON m.deleted = 0 AND m.status = 0 AND m.type <> 3
+             AND (
+                 EXISTS (
+                     SELECT 1 FROM jsonb_array_elements_text(package.menu_ids::jsonb) allowed(menu_id)
+                     WHERE allowed.menu_id::bigint = m.id
+                 )
+                 OR (
+                     m.visible = false
+                     AND m.active_menu_id IS NOT NULL
+                     AND EXISTS (
+                         SELECT 1
+                         FROM jsonb_array_elements_text(package.menu_ids::jsonb) allowed(menu_id)
+                         WHERE allowed.menu_id::bigint = m.active_menu_id
+                     )
+                 )
+             )
+         WHERE t.id = $1 AND t.deleted = 0 AND t.status = 0",
+    )
+    .bind(tenant_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| AppError::internal("failed to load visit-scoped menus"))
 }
 
 fn build_menu_tree(rows: &[AuthorizedMenuRow], parent_id: i64) -> Vec<Value> {

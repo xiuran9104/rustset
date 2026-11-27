@@ -26,6 +26,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -297,6 +311,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -469,6 +497,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -613,6 +655,20 @@
     "/infra/job/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -828,6 +884,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -891,6 +961,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -936,6 +1020,20 @@
     "/infra/api-error-log/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -1055,6 +1153,20 @@
     "/infra/automation-audit/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -1219,6 +1331,20 @@
     "/infra/codegen/table/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -1412,6 +1538,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -1570,6 +1710,20 @@
     "/infra/machine-room/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -1732,6 +1886,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -1890,6 +2058,20 @@
     "/infra/cloud-platform/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -2068,6 +2250,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -2244,6 +2440,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -2402,6 +2612,20 @@
     "/infra/security-product/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -2630,6 +2854,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -2688,6 +2926,20 @@
     "/infra/terminal/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -3010,6 +3262,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -3170,6 +3436,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -3324,6 +3604,20 @@
     "/infra/cloud-resource/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -3498,6 +3792,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -3649,9 +3957,285 @@
         }
       }
     },
+    "/infra/vlan/page": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "pageNo",
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "default": null
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_Page_for_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/vlan/list": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_Array_of_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/vlan/dept-list": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_Array_of_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/vlan/eligible": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_Array_of_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/vlan/usage": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/vlan/create": {
+      "post": {
+        "requestBody": {
+          "description": "VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。\n 绑定以 dept_ids 全量重建（create/update 同事务内替换）。",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/vlan/update": {
+      "put": {
+        "requestBody": {
+          "description": "VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。\n 绑定以 dept_ids 全量重建（create/update 同事务内替换）。",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_null"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/vlan/delete": {
+      "delete": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_null"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/ip-allocation/release": {
+      "post": {
+        "requestBody": {
+          "description": "人工释放预留地址（误分配兜底）：仅 reserved 可释放。",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseIpAllocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_null"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/ip-allocation/update": {
+      "put": {
+        "requestBody": {
+          "description": "配置步人工改址：新地址必须仍在该 VLAN 网段内且未被占用。",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateIpAllocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_null"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/terminal-ip/eligible-vlans": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_Array_of_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/infra/business-application/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -3796,6 +4380,20 @@
     "/infra/application-endpoint/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -3972,6 +4570,20 @@
     "/infra/resource-ticket/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -4212,6 +4824,20 @@
         "parameters": [
           {
             "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
             "name": "pageNo",
             "schema": {
               "type": [
@@ -4380,6 +5006,20 @@
     "/infra/flow-definition/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -4559,6 +5199,20 @@
     "/infra/flow-instance/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -4822,6 +5476,20 @@
     "/infra/task/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -5213,6 +5881,20 @@
     "/infra/risk/page": {
       "get": {
         "parameters": [
+          {
+            "in": "query",
+            "name": "definitionName",
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "schema": {
+              "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
           {
             "in": "query",
             "name": "pageNo",
@@ -6916,6 +7598,57 @@
           "businessLicense"
         ]
       },
+      "CreateVlanRequest": {
+        "description": "VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。\n 绑定以 dept_ids 全量重建（create/update 同事务内替换）。",
+        "type": "object",
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "deptIds": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "gateway": {
+            "type": "string",
+            "default": ""
+          },
+          "name": {
+            "type": "string"
+          },
+          "remarks": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reservedRanges": {
+            "type": "string",
+            "default": ""
+          },
+          "status": {
+            "type": "integer",
+            "format": "int16",
+            "default": 0,
+            "maximum": 32767,
+            "minimum": -32768
+          },
+          "vlanId": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "vlanId",
+          "cidr"
+        ]
+      },
       "DeliverResourceTicketRequest": {
         "type": "object",
         "properties": {
@@ -7383,6 +8116,14 @@
       "QueryParams": {
         "type": "object",
         "properties": {
+          "definitionName": {
+            "description": "flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
           "pageNo": {
             "type": [
               "integer",
@@ -7414,6 +8155,26 @@
         "required": [
           "taskId",
           "message"
+        ]
+      },
+      "ReleaseIpAllocationRequest": {
+        "description": "人工释放预留地址（误分配兜底）：仅 reserved 可释放。",
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
         ]
       },
       "RiskMatchSummary": {
@@ -8129,6 +8890,30 @@
           "zoneCode"
         ]
       },
+      "UpdateIpAllocationRequest": {
+        "description": "配置步人工改址：新地址必须仍在该 VLAN 网段内且未被占用。",
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ipAddress": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "ipAddress"
+        ]
+      },
       "UpdateMachineRoomRequest": {
         "type": "object",
         "properties": {
@@ -8699,6 +9484,62 @@
           "headquarters",
           "serviceArea",
           "businessLicense"
+        ]
+      },
+      "UpdateVlanRequest": {
+        "description": "VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。\n 绑定以 dept_ids 全量重建（create/update 同事务内替换）。",
+        "type": "object",
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "deptIds": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "gateway": {
+            "type": "string",
+            "default": ""
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remarks": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reservedRanges": {
+            "type": "string",
+            "default": ""
+          },
+          "status": {
+            "type": "integer",
+            "format": "int16",
+            "default": 0,
+            "maximum": 32767,
+            "minimum": -32768
+          },
+          "vlanId": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "vlanId",
+          "cidr"
         ]
       }
     }

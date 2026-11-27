@@ -117,7 +117,9 @@ export function useFormSchema(): VbenFormSchema[] {
 /** 列表的字段 */
 export function useGridColumns(): VxeTableGridOptions<SystemDeptApi.Dept>['columns'] {
   return [
-    { type: 'checkbox', width: 40 },
+    // 同为 fixed left 才能与名称列一起进固定分组并按数组序渲染；
+    // 不固定时会被 fixed 的名称列排到后面（勾选框视觉上跑到第二列）。
+    { type: 'checkbox', width: 40, fixed: 'left' },
     {
       field: 'name',
       title: '部门名称',
@@ -158,6 +160,30 @@ export function useGridColumns(): VxeTableGridOptions<SystemDeptApi.Dept>['colum
       width: 220,
       fixed: 'right',
       slots: { default: 'actions' },
+    },
+  ];
+}
+
+/** 部门导入的表单 */
+export function useImportFormSchema(): VbenFormSchema[] {
+  return [
+    {
+      fieldName: 'file',
+      label: '部门数据',
+      component: 'Upload',
+      rules: 'required',
+      help: '仅允许导入 xls、xlsx 格式文件；「部门路径」同 Linux 绝对路径语义（如 深圳总公司/研发部门），缺失的上级会自动创建',
+    },
+    {
+      fieldName: 'updateSupport',
+      label: '是否覆盖',
+      component: 'Switch',
+      componentProps: {
+        checkedChildren: '是',
+        unCheckedChildren: '否',
+      },
+      rules: z.boolean().default(false),
+      help: '是否更新已经存在的部门数据',
     },
   ];
 }

@@ -4,6 +4,7 @@ mod excel;
 mod mcp_key;
 mod messaging;
 mod notify;
+mod role_binding;
 mod shared;
 mod tenant_csv;
 mod user_relations;

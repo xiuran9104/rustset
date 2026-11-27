@@ -29,6 +29,7 @@ pub(crate) const TENANT_TABLES: &[&str] = &[
     "infra_cloud_zone",
     "infra_inspection_baseline",
     "infra_inspection_result",
+    "infra_ip_allocation",
     "infra_machine_room",
     "infra_network_policy",
     "infra_network_zone",
@@ -39,6 +40,8 @@ pub(crate) const TENANT_TABLES: &[&str] = &[
     "infra_service_provider",
     "infra_task",
     "infra_terminal",
+    "infra_vlan",
+    "infra_vlan_dept",
 ];
 pub(crate) fn scope_for(table: &str) -> Option<ResourceScope> {
     GLOBAL_TABLES

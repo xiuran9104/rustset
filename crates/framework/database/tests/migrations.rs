@@ -41,7 +41,7 @@ async fn applies_all_migrations_to_empty_postgres() {
         .fetch_one(&pool)
         .await
         .expect("read migration history");
-    assert_eq!(applied, 77);
+    assert_eq!(applied, 86);
     let high_risk_rules: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM infra_high_risk_port_rule WHERE enabled AND deleted = 0",
     )
@@ -337,6 +337,146 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("read terminal change flow seed");
     assert_eq!(terminal_change_flow, 1);
+    // 0078：VLAN 配置 + 部门绑定 + 地址池台账，办公网IP申报流程插入自动分配步。
+    let vlan_tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.tables
+          WHERE table_schema='public'
+            AND table_name IN ('infra_vlan','infra_vlan_dept','infra_ip_allocation')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect vlan tables");
+    assert_eq!(vlan_tables, 3, "0078 must create vlan / vlan_dept / ip_allocation tables");
+    let office_ip_definition_78: Value = sqlx::query_scalar(
+        "SELECT definition FROM infra_flow_definition
+         WHERE name = '办公网IP申报流程' AND tenant_id = 1 AND deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read office ip flow after 0078");
+    assert!(
+        office_ip_definition_78
+            .get("steps")
+            .and_then(Value::as_array)
+            .expect("steps")
+            .iter()
+            .any(|s| s["config"]["action"] == json!("allocate_terminal_ip")),
+        "office ip flow must auto-allocate an ip from the dept vlan after approval"
+    );
+    let vlan_menu: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu WHERE id = 30390 AND parent_id = 30342
+           AND component = 'asset-ops/vlan/index' AND deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read vlan menu");
+    assert_eq!(vlan_menu, 1, "0078 must seed the VLAN config page");
+    let vlan_grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_role_menu rm
+         JOIN system_role r ON r.id = rm.role_id AND r.code = 'super_admin'
+         WHERE rm.menu_id IN (30390, 30391, 30392, 30393, 30394) AND rm.deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read vlan menu grants");
+    assert_eq!(vlan_grants, 5, "vlan page + query/create/update/delete buttons granted to super_admin");
+    // 0079：部门/角色 Excel 导入按钮权限（与用户导入 1006 同做法）。
+    let import_menus: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu
+         WHERE id IN (1270, 1271) AND type = 3 AND deleted = 0
+           AND permission IN ('system:dept:import','system:role:import')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read system import menus");
+    assert_eq!(import_menus, 2, "0079 must seed dept/role import button permissions");
+    let import_grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_role_menu rm
+         JOIN system_role r ON r.id = rm.role_id AND r.code = 'super_admin'
+         WHERE rm.menu_id IN (1270, 1271) AND rm.deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read system import grants");
+    assert_eq!(import_grants, 2, "import buttons granted to super_admin");
+    // 0080：部门导出按钮权限（与角色导出 1012 对齐）。
+    let dept_export_menu: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu
+         WHERE id = 1272 AND type = 3 AND deleted = 0 AND permission = 'system:dept:export'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read dept export menu");
+    assert_eq!(dept_export_menu, 1, "0080 must seed the dept export button");
+    // 0081：三张资产台账加部门绑定列（页面按部门树筛选）。
+    let dept_bound_columns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns
+         WHERE table_schema='public'
+           AND table_name IN ('infra_terminal','infra_cloud_resource','infra_physical_resource')
+           AND column_name = 'dept_id'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect dept_id columns");
+    assert_eq!(dept_bound_columns, 3, "0081 must add dept_id to the three ledgers");
+    // 0082：终端变更流程 update_terminal 参数补 newDeptId（部门按 id 定位）。
+    let change_flow_dept_id: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM infra_flow_definition
+         WHERE name = '终端变更申请流程' AND tenant_id = 1 AND deleted = 0
+           AND definition::text LIKE '%\"newDeptId\"%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read terminal change flow");
+    assert_eq!(change_flow_dept_id, 1, "0082 must add newDeptId to the change flow");
+    // 0083：业务应用部门绑定列。
+    let app_dept_column: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns
+         WHERE table_schema='public' AND table_name='infra_business_application'
+           AND column_name = 'dept_id'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect app dept column");
+    assert_eq!(app_dept_column, 1, "0083 must add dept_id to business application");
+    // 0085：每个租户都有顶级部门（管理员绑定入口）+ 平台救援按钮权限。
+    let tenants_without_root: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_tenant t
+         WHERE t.deleted = 0
+           AND NOT EXISTS (SELECT 1 FROM system_dept d
+                           WHERE d.tenant_id = t.id AND d.parent_id = 0 AND d.deleted = 0)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect tenant root depts");
+    assert_eq!(tenants_without_root, 0, "0085 must give every tenant a root dept");
+    let tenant_reset_menu: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu
+         WHERE id = 1273 AND deleted = 0 AND permission = 'system:tenant:update-password'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read tenant reset menu");
+    assert_eq!(tenant_reset_menu, 1, "0085 must seed the tenant admin reset button");
+    // 0086：存量租户 tenant_admin 角色的菜单授权追平当前套餐（只加不删）。
+    let under_packaged_roles: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+             SELECT r.id
+             FROM system_role r
+             JOIN system_tenant t ON t.id = r.tenant_id AND t.deleted = 0
+             JOIN system_tenant_package p
+               ON p.id = t.package_id AND p.deleted = 0 AND p.status = 0
+             LEFT JOIN system_role_menu rm ON rm.role_id = r.id AND rm.deleted = 0
+             WHERE r.code = 'tenant_admin' AND r.deleted = 0
+             GROUP BY r.id, p.menu_ids
+             HAVING count(DISTINCT rm.menu_id) <
+                    (SELECT count(*) FROM jsonb_array_elements_text(p.menu_ids::jsonb))
+         ) under_granted",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect tenant admin menu grants");
+    assert_eq!(under_packaged_roles, 0, "0086 must top up tenant admin menus to the package");
     // 0064：流程定义 update/delete 按钮权限补齐。
     let flow_def_perms: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM system_menu
@@ -1311,8 +1451,8 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("read Kairos asset operations pages");
     // 16 pages after 0021 + 资产核查 (0022) + 网络策略工单 (0054) + 流程引擎两页 (0062)
-    // + 办公网IP申报独立页 (0069) + 终端设备台账页 (0070).
-    assert_eq!(asset_ops_pages, 23);
+    // + 办公网IP申报独立页 (0069) + 终端设备台账页 (0070) + VLAN 配置页 (0078).
+    assert_eq!(asset_ops_pages, 24);
 
     let asset_ops_permissions: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM system_menu
@@ -1325,8 +1465,9 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("read Kairos asset operations permissions");
     // 0021 adds the four infra:physical-resource:* buttons; 0062 adds the
-    // five infra:flow-* buttons; 0064 adds two more flow-definition buttons.
-    assert_eq!(asset_ops_permissions, 76);
+    // five infra:flow-* buttons; 0064 adds two more flow-definition buttons;
+    // 0073 adds the terminal edit/delete buttons; 0078 adds four infra:vlan:* buttons.
+    assert_eq!(asset_ops_permissions, 80);
 
     let missing_super_admin_asset_links: i64 = sqlx::query_scalar(
         "SELECT count(*)

@@ -16,7 +16,7 @@ use rustset_framework_web::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow};
-use rustset_framework_database::{DbPool};
+use rustset_framework_database::{BindIn, DbPool, DbTransaction, expand_in_placeholders};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -31,6 +31,15 @@ pub struct QueryParams {
     page_no: Option<i64>,
     #[serde(default, rename = "pageSize")]
     page_size: Option<i64>,
+    /// user/page 专用：username/nickname 关键词（大小写不敏感包含）。
+    #[serde(default)]
+    keyword: Option<String>,
+    /// user/page 专用：select-modal 的精确 id 集合（逗号分隔，如 "1,2,3"）。
+    #[serde(default, rename = "userIds")]
+    user_ids: Option<String>,
+    /// user/page 专用：左侧部门树过滤（含该部门全部子孙部门）。
+    #[serde(default, rename = "deptId")]
+    dept_id: Option<i64>,
 }
 
 pub fn routes() -> aide::axum::ApiRouter<SystemState> {
@@ -83,6 +92,26 @@ pub fn routes() -> aide::axum::ApiRouter<SystemState> {
             "/system/user/import",
             aide::axum::routing::post(super::excel::user_import),
         )
+        .api_route(
+            "/system/dept/get-import-template",
+            aide::axum::routing::get(super::excel::dept_import_template),
+        )
+        .api_route(
+            "/system/dept/export-excel",
+            aide::axum::routing::get(super::excel::dept_export),
+        )
+        .api_route(
+            "/system/dept/import",
+            aide::axum::routing::post(super::excel::dept_import),
+        )
+        .api_route(
+            "/system/role/get-import-template",
+            aide::axum::routing::get(super::excel::role_import_template),
+        )
+        .api_route(
+            "/system/role/import",
+            aide::axum::routing::post(super::excel::role_import),
+        )
         .api_route("/system/role/page", aide::axum::routing::get(role_page))
         .api_route(
             "/system/role/simple-list",
@@ -115,6 +144,10 @@ pub fn routes() -> aide::axum::ApiRouter<SystemState> {
             aide::axum::routing::post(permission_assign_user_roles),
         )
         .api_route(
+            "/system/permission/assign-dept-role",
+            aide::axum::routing::post(permission_assign_dept_roles),
+        )
+        .api_route(
             "/system/permission/list-role-menus",
             aide::axum::routing::get(permission_role_menus),
         )
@@ -128,7 +161,7 @@ pub fn routes() -> aide::axum::ApiRouter<SystemState> {
         )
         .api_route(
             "/system/menu/page",
-            aide::axum::routing::get(generic_page_menu),
+            aide::axum::routing::get(menu_page),
         )
         .api_route(
             "/system/menu/simple-list",
@@ -298,6 +331,18 @@ pub fn routes() -> aide::axum::ApiRouter<SystemState> {
         .api_route(
             "/system/tenant/update",
             aide::axum::routing::put(generic_update_tenant),
+        )
+        .api_route(
+            "/system/tenant/admin-user",
+            aide::axum::routing::get(tenant_admin_user),
+        )
+        .api_route(
+            "/system/tenant/update-admin-user",
+            aide::axum::routing::put(tenant_admin_update),
+        )
+        .api_route(
+            "/system/tenant/reset-admin-password",
+            aide::axum::routing::put(tenant_admin_reset_password),
         )
         .api_route(
             "/system/tenant/delete",
@@ -702,7 +747,7 @@ macro_rules! generic_page_handler {
             Query(params): Query<QueryParams>,
         ) -> Result<Json<ApiResponse<Page<Value>>>, AppError> {
             require_resource(&user, $kind, "query")?;
-            generic_page(&state.pool, $kind, params).await
+            generic_page(&state.pool, $kind, current_tenant_id(&user)?, params).await
         }
     };
 }
@@ -715,7 +760,7 @@ macro_rules! generic_list_handler {
             Query(params): Query<QueryParams>,
         ) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
             require_resource(&user, $kind, "query")?;
-            generic_list(&state.pool, $kind, params).await
+            generic_list(&state.pool, $kind, current_tenant_id(&user)?, params).await
         }
     };
 }
@@ -728,7 +773,7 @@ macro_rules! generic_get_handler {
             Query(params): Query<HashMap<String, String>>,
         ) -> Result<Json<ApiResponse<Value>>, AppError> {
             require_resource(&user, $kind, "query")?;
-            generic_get(&state.pool, $kind, params).await
+            generic_get(&state.pool, $kind, current_tenant_id(&user)?, params).await
         }
     };
 }
@@ -741,7 +786,7 @@ macro_rules! generic_create_handler {
             Json(payload): Json<Value>,
         ) -> Result<Json<ApiResponse<String>>, AppError> {
             require_resource(&user, $kind, "create")?;
-            let result = generic_create(&state.pool, $kind, payload).await;
+            let result = generic_create(&state.pool, $kind, current_tenant_id(&user)?, payload).await;
             if result.is_ok() && invalidates_authorization($kind) {
                 crate::cache::invalidate_all_current_users(&state).await;
             }
@@ -758,7 +803,7 @@ macro_rules! generic_update_handler {
             Json(payload): Json<Value>,
         ) -> Result<Json<ApiResponse<()>>, AppError> {
             require_resource(&user, $kind, "update")?;
-            let result = generic_update(&state.pool, $kind, payload).await;
+            let result = generic_update(&state.pool, $kind, current_tenant_id(&user)?, payload).await;
             if result.is_ok() && invalidates_authorization($kind) {
                 crate::cache::invalidate_all_current_users(&state).await;
             }
@@ -775,7 +820,7 @@ macro_rules! generic_delete_handler {
             Query(params): Query<HashMap<String, String>>,
         ) -> Result<Json<ApiResponse<()>>, AppError> {
             require_resource(&user, $kind, "delete")?;
-            let result = generic_delete(&state.pool, $kind, params).await;
+            let result = generic_delete(&state.pool, $kind, current_tenant_id(&user)?, params).await;
             if result.is_ok() && invalidates_authorization($kind) {
                 crate::cache::invalidate_all_current_users(&state).await;
             }
@@ -792,7 +837,7 @@ macro_rules! generic_delete_list_handler {
             Query(params): Query<HashMap<String, String>>,
         ) -> Result<Json<ApiResponse<()>>, AppError> {
             require_resource(&user, $kind, "delete")?;
-            let result = generic_delete_list(&state.pool, $kind, params).await;
+            let result = generic_delete_list(&state.pool, $kind, current_tenant_id(&user)?, params).await;
             if result.is_ok() && invalidates_authorization($kind) {
                 crate::cache::invalidate_all_current_users(&state).await;
             }
@@ -868,6 +913,7 @@ generic_resource_handlers!(
     generic_delete_tenant_package,
     generic_delete_list_tenant_package
 );
+
 generic_resource_handlers!(
     "notify_template",
     generic_page_notify_template,
@@ -921,10 +967,367 @@ generic_resource_handlers!(
 
 generic_page_handler!("tenant", generic_page_tenant);
 generic_get_handler!("tenant", generic_get_tenant);
-generic_create_handler!("tenant", generic_create_tenant);
 generic_update_handler!("tenant", generic_update_tenant);
-generic_delete_handler!("tenant", generic_delete_tenant);
-generic_delete_list_handler!("tenant", generic_delete_list_tenant);
+
+/// 删除租户（专用）：级联软删本租户的用户（含引导管理员）、部门、角色、
+/// 角色菜单与用户角色绑定——引导管理员只随租户删除（用户删除接口拒删）。
+async fn generic_delete_tenant(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    require_resource(&user, "tenant", "delete")?;
+    let tenant_id = parse_i64_param(&params, "id")?;
+    delete_tenants_cascade(&state, &user.username, &[tenant_id]).await
+}
+
+async fn generic_delete_list_tenant(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    require_resource(&user, "tenant", "delete")?;
+    let ids = split_i64_ids(&params);
+    if ids.is_empty() {
+        return Err(AppError::bad_request("ids are required"));
+    }
+    delete_tenants_cascade(&state, &user.username, &ids).await
+}
+
+/// 租户级联软删（单事务）：租户行 + 用户 + 部门 + 角色 + 角色菜单 +
+/// 用户角色绑定。全部参数绑定；表名/列名为受控常量。
+async fn delete_tenants_cascade(
+    state: &SystemState,
+    operator: &str,
+    tenant_ids: &[i64],
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    if tenant_ids.is_empty() {
+        return Err(AppError::bad_request("ids are required"));
+    }
+    let operator_index = tenant_ids.len() + 1;
+    let placeholders = expand_in_placeholders(tenant_ids, 1);
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AppError::internal("failed to begin tenant deletion"))?;
+    for (table, column) in [
+        ("system_users", "tenant_id"),
+        ("system_user_role", "tenant_id"),
+        ("system_role", "tenant_id"),
+        ("system_dept", "tenant_id"),
+        ("system_tenant", "id"),
+    ] {
+        let sql = sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET deleted=1, updater=${operator_index}, update_time=now()
+             WHERE {column} IN ({placeholders}) AND deleted=0"
+        ));
+        // 占位符 $1..$n = 租户 id，$n+1 = 操作人：绑定顺序必须一致。
+        let mut query = sqlx::query(sql);
+        for id in tenant_ids {
+            query = query.bind(*id);
+        }
+        query
+            .bind(operator)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| AppError::internal("failed to cascade delete tenant data"))?;
+    }
+    // 角色菜单按角色删：建租户授权的 role_menu 行 tenant_id 落 0（历史
+    // 写入不带租户），按租户删会漏成孤儿。子查询不带 deleted 过滤——本
+    // 事务里角色行已先被软删，按 id 找齐即可。
+    let role_menu_sql = sqlx::AssertSqlSafe(format!(
+        "UPDATE system_role_menu SET deleted=1, updater=${operator_index}, update_time=now()
+         WHERE deleted=0 AND role_id IN (
+             SELECT id FROM system_role WHERE tenant_id IN ({placeholders})
+         )"
+    ));
+    let mut query = sqlx::query(role_menu_sql);
+    for id in tenant_ids {
+        query = query.bind(*id);
+    }
+    query
+        .bind(operator)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AppError::internal("failed to cascade delete tenant role menus"))?;
+    tx.commit()
+        .await
+        .map_err(|_| AppError::internal("failed to commit tenant deletion"))?;
+    Ok(Json(ApiResponse::new(())))
+}
+
+/// 租户创建（专用）：除建租户行外，还按表单的「账号/密码」开通租户管理员——
+/// 建 tenant_admin 内置角色（data_scope=1），按所选套餐授予菜单，建管理员
+/// 账号并绑定角色。整体单事务，任一步失败全部回滚。
+async fn generic_create_tenant(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Json(mut payload): Json<Value>,
+) -> Result<Json<ApiResponse<String>>, AppError> {
+    require_resource(&user, "tenant", "create")?;
+    normalize_epoch_time_fields(&mut payload);
+    let admin_username = payload["username"].as_str().unwrap_or("").trim().to_string();
+    let admin_password = payload["password"].as_str().unwrap_or("").to_string();
+    let package_id = i64_field(&payload, "packageId", 0);
+    let mut transaction = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AppError::internal("failed to create tenant"))?;
+    let tenant_id: i64 = sqlx::query_scalar(
+        "INSERT INTO system_tenant
+         (id, name, contact_name, contact_mobile, status, websites, package_id, expire_time, account_count)
+         VALUES (nextval('system_tenant_seq'),$1,$2,$3,$4,$5,$6,$7::timestamp,$8)
+         RETURNING id",
+    )
+    .bind(str_field(&payload, "name"))
+    .bind(str_field(&payload, "contactName"))
+    .bind(opt_str_field(&payload, "contactMobile"))
+    .bind(i16_field(&payload, "status", 0))
+    .bind(csv_list_field(&payload, "websites"))
+    .bind(package_id)
+    .bind(str_field_default(&payload, "expireTime", "2099-12-31 23:59:59"))
+    .bind(i32_field(&payload, "accountCount", 100))
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| AppError::bad_request("failed to create tenant"))?;
+
+    // 顶级部门：以租户名命名（随租户归属），管理员直接绑上去——
+    // 租户管理员是普通用户，出现在本租户用户管理的部门树中。
+    let root_dept_id: i64 = sqlx::query_scalar(
+        "INSERT INTO system_dept
+             (id, name, parent_id, sort, phone, email, status, creator, updater, tenant_id)
+         VALUES (nextval('system_dept_seq'), $1, 0, 0, '', '', 0, $2, $2, $3)
+         RETURNING id",
+    )
+    .bind(str_field(&payload, "name"))
+    .bind(&user.username)
+    .bind(tenant_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| AppError::internal("failed to create tenant root dept"))?;
+
+    if !admin_username.is_empty() {
+        // 租户管理员角色（内置，租户内全部数据权限）
+        let role_id: i64 = sqlx::query_scalar(
+            "INSERT INTO system_role
+             (id, name, code, sort, data_scope, data_scope_dept_ids, status, type, remark, creator, updater, tenant_id)
+             VALUES (nextval('system_role_seq'), '租户管理员', 'tenant_admin', 0, 1, '', 0, 1,
+                     '租户开通自动生成', $1, $1, $2)
+             RETURNING id",
+        )
+        .bind(&user.username)
+        .bind(tenant_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|_| AppError::internal("failed to create tenant admin role"))?;
+        // 套餐菜单授予（package_id=0 视为不授菜单，后续由超管补授）
+        if package_id != 0 {
+            let package_menus: Option<String> = sqlx::query_scalar(
+                "SELECT menu_ids FROM system_tenant_package
+                 WHERE id = $1 AND deleted = 0 AND status = 0",
+            )
+            .bind(package_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| AppError::internal("failed to read tenant package"))?;
+            let menu_ids: Vec<i64> = package_menus
+                .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+                .map(|items| {
+                    items.iter().filter_map(Value::as_i64).collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            for menu_id in menu_ids {
+                sqlx::query(
+                    "INSERT INTO system_role_menu (id, role_id, menu_id, deleted)
+                     VALUES (nextval('system_role_menu_seq'), $1, $2, 0)",
+                )
+                .bind(role_id)
+                .bind(menu_id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|_| AppError::bad_request("failed to grant package menus"))?;
+            }
+        }
+        // 管理员账号
+        let password = if admin_password.is_empty() {
+            "Admin#123456"
+        } else {
+            admin_password.as_str()
+        };
+        let password_hash = state
+            .passwords
+            .hash(password)
+            .map_err(|error| AppError::bad_request(format!("管理员密码：{error}")))?;
+        let admin_user_id: i64 = sqlx::query_scalar(
+            "INSERT INTO system_users
+             (id, username, password, nickname, remark, dept_id, email, mobile, sex, avatar,
+              status, creator, create_time, updater, update_time, deleted, tenant_id)
+             VALUES (nextval('system_users_seq'), $1, $2, $1, '', $5, '', '', 1, '',
+                     0, $3, now(), $3, now(), 0, $4)
+             RETURNING id",
+        )
+        .bind(&admin_username)
+        .bind(password_hash)
+        .bind(&user.username)
+        .bind(tenant_id)
+        .bind(root_dept_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|_| AppError::bad_request("管理员账号已存在"))?;
+        sqlx::query("UPDATE system_users SET identity_uuid = $2 WHERE id = $1")
+            .bind(admin_user_id)
+            .bind(crate::infrastructure::identity_uuid_for(admin_user_id))
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| AppError::internal("failed to assign admin identity"))?;
+        sqlx::query(
+            "INSERT INTO system_user_role
+             (id, user_id, role_id, creator, create_time, updater, update_time, deleted, tenant_id)
+             VALUES (nextval('system_user_role_seq'), $1, $2, $3, now(), $3, now(), 0, $4)",
+        )
+        .bind(admin_user_id)
+        .bind(role_id)
+        .bind(&user.username)
+        .bind(tenant_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| AppError::internal("failed to assign admin role"))?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| AppError::internal("failed to create tenant"))?;
+    Ok(Json(ApiResponse::new(tenant_id.to_string())))
+}
+
+/// 租户管理员 = 该租户下持有 tenant_admin 角色的用户（租户开通时创建）。
+async fn tenant_admin_id(pool: &DbPool, tenant_id: i64) -> Result<i64, AppError> {    sqlx::query_scalar::<_, i64>(
+        "SELECT u.id
+         FROM system_user_role ur
+         JOIN system_role r
+           ON r.id = ur.role_id AND r.deleted = 0 AND r.code = 'tenant_admin'
+         JOIN system_users u ON u.id = ur.user_id AND u.deleted = 0
+         WHERE ur.deleted = 0 AND r.tenant_id = $1
+         ORDER BY u.id
+         LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read tenant admin"))?
+    .ok_or_else(|| AppError::not_found("tenant admin not found"))
+}
+
+/// 引导管理员（租户开通时生成的 tenant_admin 最早持有人）不可经用户删除
+/// 接口移除——只随租户删除级联删除（delete_tenants_cascade）。
+async fn is_bootstrap_tenant_admin(
+    transaction: &mut DbTransaction<'_>,
+    user_id: i64,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT 1 FROM system_users u
+            WHERE u.id = $1 AND u.deleted = 0
+              AND u.id = (
+                  SELECT MIN(u2.id) FROM system_users u2
+                  JOIN system_user_role ur ON ur.user_id = u2.id AND ur.deleted = 0
+                  JOIN system_role r ON r.id = ur.role_id AND r.deleted = 0
+                       AND r.code = 'tenant_admin' AND r.tenant_id = u2.tenant_id
+                  WHERE u2.tenant_id = u.tenant_id AND u2.deleted = 0
+              )
+        )",
+    )
+    .bind(user_id)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(|_| AppError::internal("failed to check bootstrap tenant admin"))
+}
+
+/// 查询租户管理员账号信息。
+async fn tenant_admin_user(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<ApiResponse<Value>>, AppError> {
+    require(&user, "system:tenant:query")?;
+    let tenant_id = parse_i64_param(&params, "tenantId")?;
+    let admin_id = tenant_admin_id(&state.pool, tenant_id).await?;
+    let row = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object(
+             'id', id, 'username', username, 'nickname', nickname,
+             'mobile', COALESCE(mobile, ''), 'email', COALESCE(email, ''), 'status', status
+         )
+         FROM system_users WHERE id = $1 AND deleted = 0",
+    )
+    .bind(admin_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read tenant admin"))?;
+    Ok(Json(ApiResponse::new(row)))
+}
+
+/// 更新租户管理员的昵称/联系方式/状态。
+async fn tenant_admin_update(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Json(payload): Json<Value>,
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    require(&user, "system:tenant:update")?;
+    let tenant_id = parse_i64_value(&payload["tenantId"])?;
+    let admin_id = tenant_admin_id(&state.pool, tenant_id).await?;
+    sqlx::query(
+        "UPDATE system_users SET nickname=$2, mobile=$3, email=$4, status=$5, updater=$6, update_time=now()
+         WHERE id=$1 AND deleted=0",
+    )
+    .bind(admin_id)
+    .bind(str_field(&payload, "nickname"))
+    .bind(str_field(&payload, "mobile"))
+    .bind(str_field(&payload, "email"))
+    .bind(i16_field(&payload, "status", 0))
+    .bind(&user.username)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to update tenant admin"))?;
+    if let Ok(identity) = identity_uuid_for_user(&state.pool, admin_id).await {
+        crate::cache::invalidate_current_user(&state, identity).await;
+    }
+    Ok(Json(ApiResponse::new(())))
+}
+
+/// 重置租户管理员密码。
+async fn tenant_admin_reset_password(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Json(payload): Json<Value>,
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    require(&user, "system:tenant:update-password")?;
+    let tenant_id = parse_i64_value(&payload["tenantId"])?;
+    let admin_id = tenant_admin_id(&state.pool, tenant_id).await?;
+    let password = payload["password"].as_str().unwrap_or("");
+    if password.is_empty() {
+        return Err(AppError::bad_request("password is required"));
+    }
+    let password_hash = state
+        .passwords
+        .hash(password)
+        .map_err(|error| AppError::bad_request(error.to_string()))?;
+    sqlx::query(
+        "UPDATE system_users SET password=$2, updater=$3, update_time=now()
+         WHERE id=$1 AND deleted=0",
+    )
+    .bind(admin_id)
+    .bind(password_hash)
+    .bind(&user.username)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to reset tenant admin password"))?;
+    if let Ok(identity) = identity_uuid_for_user(&state.pool, admin_id).await {
+        crate::cache::invalidate_current_user(&state, identity).await;
+    }
+    Ok(Json(ApiResponse::new(())))
+}
 
 generic_page_handler!("notice", generic_page_notice);
 generic_get_handler!("notice", generic_get_notice);
@@ -994,13 +1397,14 @@ async fn identity_uuid_for_user(pool: &DbPool, user_id: i64) -> Result<Uuid, App
 async fn generic_page(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: QueryParams,
 ) -> Result<Json<ApiResponse<Page<Value>>>, AppError> {
     if is_core_kind(kind) {
-        return core_page(pool, kind, params).await;
+        return core_page(pool, kind, tenant_id, params).await;
     }
     if let Some(spec) = yudao_spec(kind) {
-        return yudao_page(pool, spec, params).await;
+        return yudao_page(pool, spec, tenant_id, params).await;
     }
     Err(AppError::bad_request("unsupported record kind"))
 }
@@ -1008,13 +1412,14 @@ async fn generic_page(
 async fn generic_list(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     _params: QueryParams,
 ) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
     if is_core_kind(kind) {
-        return core_list(pool, kind).await;
+        return core_list(pool, kind, tenant_id).await;
     }
     if let Some(spec) = yudao_spec(kind) {
-        return yudao_list(pool, spec).await;
+        return yudao_list(pool, spec, tenant_id).await;
     }
     Err(AppError::bad_request("unsupported record kind"))
 }
@@ -1022,13 +1427,14 @@ async fn generic_list(
 async fn generic_get(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
     if is_core_kind(kind) {
-        return core_get(pool, kind, params).await;
+        return core_get(pool, kind, tenant_id, params).await;
     }
     if let Some(spec) = yudao_spec(kind) {
-        return yudao_get(pool, spec, params).await;
+        return yudao_get(pool, spec, tenant_id, params).await;
     }
     Err(AppError::bad_request("unsupported record kind"))
 }
@@ -1036,27 +1442,70 @@ async fn generic_get(
 async fn generic_create(
     pool: &DbPool,
     kind: &str,
-    payload: Value,
+    tenant_id: i64,
+    mut payload: Value,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
+    normalize_epoch_time_fields(&mut payload);
     if is_core_kind(kind) {
-        return core_create(pool, kind, payload).await;
+        return core_create(pool, kind, tenant_id, payload).await;
     }
     if let Some(spec) = yudao_spec(kind) {
-        return yudao_create(pool, spec, payload).await;
+        return yudao_create(pool, spec, tenant_id, payload).await;
     }
     Err(AppError::bad_request("unsupported record kind"))
+}
+
+/// 前端 DatePicker（valueFormat 'x'）会把时间字段发成毫秒时间戳（字符串或
+/// 数字），直接绑 timestamp 列会 "date/time field value out of range"。
+/// 统一把 `*Time` 字段的纯数字值（10 位=秒、13 位=毫秒）转成 timestamp 文本。
+fn normalize_epoch_time_fields(payload: &mut Value) {
+    let Some(object) = payload.as_object_mut() else {
+        return;
+    };
+    for (key, value) in object.iter_mut() {
+        if !key.ends_with("Time") {
+            continue;
+        }
+        let epoch = match value {
+            Value::Number(number) => number.as_i64(),
+            Value::String(text)
+                if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                text.parse::<i64>().ok()
+            }
+            _ => None,
+        };
+        let Some(epoch) = epoch else {
+            continue;
+        };
+        let (seconds, nanos) = if epoch >= 10_000_000_000 {
+            (epoch / 1000, (epoch % 1000) * 1_000_000)
+        } else {
+            (epoch, 0)
+        };
+        if let Some(moment) = chrono::DateTime::from_timestamp(seconds, nanos as u32) {
+            *value = Value::String(
+                moment
+                    .naive_utc()
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string(),
+            );
+        }
+    }
 }
 
 async fn generic_update(
     pool: &DbPool,
     kind: &str,
-    payload: Value,
+    tenant_id: i64,
+    mut payload: Value,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
+    normalize_epoch_time_fields(&mut payload);
     if is_core_kind(kind) {
-        return core_update(pool, kind, payload).await;
+        return core_update(pool, kind, tenant_id, payload).await;
     }
     if let Some(spec) = yudao_spec(kind) {
-        return yudao_update(pool, spec, payload).await;
+        return yudao_update(pool, spec, tenant_id, payload).await;
     }
     Err(AppError::bad_request("unsupported record kind"))
 }
@@ -1064,13 +1513,14 @@ async fn generic_update(
 async fn generic_delete(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     if is_core_kind(kind) {
-        return core_delete(pool, kind, params).await;
+        return core_delete(pool, kind, tenant_id, params).await;
     }
     if let Some(spec) = yudao_spec(kind) {
-        return yudao_delete(pool, spec, params).await;
+        return yudao_delete(pool, spec, tenant_id, params).await;
     }
     Err(AppError::bad_request("unsupported record kind"))
 }
@@ -1078,13 +1528,14 @@ async fn generic_delete(
 async fn generic_delete_list(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     if is_core_kind(kind) {
-        return core_delete_list(pool, kind, params).await;
+        return core_delete_list(pool, kind, tenant_id, params).await;
     }
     if let Some(spec) = yudao_spec(kind) {
-        return yudao_delete_list(pool, spec, params).await;
+        return yudao_delete_list(pool, spec, tenant_id, params).await;
     }
     Err(AppError::bad_request("unsupported record kind"))
 }
@@ -1093,6 +1544,8 @@ async fn generic_delete_list(
 struct YudaoSpec {
     table: &'static str,
     seq: &'static str,
+    /// 表带 tenant_id：数据按当前租户隔离（切换租户即切换数据）。
+    tenant_scoped: bool,
 }
 
 fn yudao_spec(kind: &str) -> Option<YudaoSpec> {
@@ -1112,6 +1565,7 @@ fn yudao_spec(kind: &str) -> Option<YudaoSpec> {
     };
     Some(YudaoSpec {
         table,
+        tenant_scoped: matches!(table, "system_notice" | "system_social_client"),
         seq: match table {
             "system_notice" => "system_notice_seq",
             "system_oauth2_client" => "system_oauth2_client_seq",
@@ -1132,21 +1586,43 @@ fn yudao_spec(kind: &str) -> Option<YudaoSpec> {
 async fn yudao_page(
     pool: &DbPool,
     spec: YudaoSpec,
+    tenant_id: i64,
     params: QueryParams,
 ) -> Result<Json<ApiResponse<Page<Value>>>, AppError> {
     let page_no = params.page_no.unwrap_or(1).max(1);
     let page_size = params.page_size.unwrap_or(10).clamp(1, 200);
     let offset = (page_no - 1) * page_size;
-    let total_sql = format!("SELECT count(*) FROM {} WHERE deleted = 0", spec.table);
-    let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(total_sql))
+    let tenant_pred = if spec.tenant_scoped {
+        " AND tenant_id = $1"
+    } else {
+        ""
+    };
+    let total_sql = format!(
+        "SELECT count(*) FROM {} WHERE deleted = 0{tenant_pred}",
+        spec.table
+    );
+    let mut total_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(total_sql));
+    if spec.tenant_scoped {
+        total_query = total_query.bind(tenant_id);
+    }
+    let total = total_query
         .fetch_one(pool)
         .await
         .map_err(|_| AppError::internal("failed to count records"))?;
+    let (limit_index, offset_index) = if spec.tenant_scoped {
+        (2, 3)
+    } else {
+        (1, 2)
+    };
     let list_sql = format!(
-        "SELECT to_jsonb(t) FROM {} t WHERE deleted = 0 ORDER BY id DESC LIMIT $1 OFFSET $2",
+        "SELECT to_jsonb(t) FROM {} t WHERE deleted = 0{tenant_pred} ORDER BY id DESC LIMIT ${limit_index} OFFSET ${offset_index}",
         spec.table
     );
-    let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(list_sql))
+    let mut list_query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(list_sql));
+    if spec.tenant_scoped {
+        list_query = list_query.bind(tenant_id);
+    }
+    let rows = list_query
         .bind(page_size)
         .bind(offset)
         .fetch_all(pool)
@@ -1161,12 +1637,22 @@ async fn yudao_page(
 async fn yudao_list(
     pool: &DbPool,
     spec: YudaoSpec,
+    tenant_id: i64,
 ) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
+    let tenant_pred = if spec.tenant_scoped {
+        " AND tenant_id = $1"
+    } else {
+        ""
+    };
     let sql = format!(
-        "SELECT to_jsonb(t) FROM {} t WHERE deleted = 0 ORDER BY id DESC",
+        "SELECT to_jsonb(t) FROM {} t WHERE deleted = 0{tenant_pred} ORDER BY id DESC",
         spec.table
     );
-    let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
+    let mut query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql));
+    if spec.tenant_scoped {
+        query = query.bind(tenant_id);
+    }
+    let rows = query
         .fetch_all(pool)
         .await
         .map_err(|_| AppError::internal("failed to list records"))?;
@@ -1178,15 +1664,24 @@ async fn yudao_list(
 async fn yudao_get(
     pool: &DbPool,
     spec: YudaoSpec,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
     let id = parse_i64_param(&params, "id")?;
+    let tenant_pred = if spec.tenant_scoped {
+        " AND tenant_id = $2"
+    } else {
+        ""
+    };
     let sql = format!(
-        "SELECT to_jsonb(t) FROM {} t WHERE id = $1 AND deleted = 0",
+        "SELECT to_jsonb(t) FROM {} t WHERE id = $1 AND deleted = 0{tenant_pred}",
         spec.table
     );
-    let row = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
-        .bind(id)
+    let mut query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql)).bind(id);
+    if spec.tenant_scoped {
+        query = query.bind(tenant_id);
+    }
+    let row = query
         .fetch_optional(pool)
         .await
         .map_err(|_| AppError::internal("failed to get record"))?
@@ -1197,6 +1692,7 @@ async fn yudao_get(
 async fn yudao_create(
     pool: &DbPool,
     spec: YudaoSpec,
+    tenant_id: i64,
     payload: Value,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
     let db_payload = seal_sensitive_payload(spec.table, camel_payload_to_snake(payload), false);
@@ -1210,12 +1706,20 @@ async fn yudao_create(
         .map(|column| format!("r.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let (tenant_column, tenant_select) = if spec.tenant_scoped {
+        (", tenant_id", ", $2")
+    } else {
+        ("", "")
+    };
     let sql = format!(
-        "INSERT INTO {} (id, {}) SELECT nextval('{}'), {} FROM jsonb_populate_record(NULL::{}, $1) AS r RETURNING id",
+        "INSERT INTO {} (id, {}{tenant_column}) SELECT nextval('{}'), {}{tenant_select} FROM jsonb_populate_record(NULL::{}, $1) AS r RETURNING id",
         spec.table, column_sql, spec.seq, record_sql, spec.table
     );
-    let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-        .bind(db_payload)
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql)).bind(db_payload);
+    if spec.tenant_scoped {
+        query = query.bind(tenant_id);
+    }
+    let id = query
         .fetch_one(pool)
         .await
         .map_err(|_| AppError::internal("failed to create record"))?;
@@ -1225,6 +1729,7 @@ async fn yudao_create(
 async fn yudao_update(
     pool: &DbPool,
     spec: YudaoSpec,
+    tenant_id: i64,
     payload: Value,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     let id = parse_i64_value(&payload["id"])?;
@@ -1238,13 +1743,20 @@ async fn yudao_update(
         .map(|column| format!("{column}=r.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let tenant_pred = if spec.tenant_scoped {
+        " AND t.tenant_id = $3"
+    } else {
+        ""
+    };
     let sql = format!(
-        "UPDATE {} t SET {}, update_time = now() FROM jsonb_populate_record(NULL::{}, $2) AS r WHERE t.id = $1 AND t.deleted = 0",
+        "UPDATE {} t SET {}, update_time = now() FROM jsonb_populate_record(NULL::{}, $2) AS r WHERE t.id = $1 AND t.deleted = 0{tenant_pred}",
         spec.table, set_sql, spec.table
     );
-    let result = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(id)
-        .bind(db_payload)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id).bind(db_payload);
+    if spec.tenant_scoped {
+        query = query.bind(tenant_id);
+    }
+    let result = query
         .execute(pool)
         .await
         .map_err(|_| AppError::internal("failed to update record"))?;
@@ -1257,15 +1769,24 @@ async fn yudao_update(
 async fn yudao_delete(
     pool: &DbPool,
     spec: YudaoSpec,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     let id = parse_i64_param(&params, "id")?;
+    let tenant_pred = if spec.tenant_scoped {
+        " AND tenant_id = $2"
+    } else {
+        ""
+    };
     let sql = format!(
-        "UPDATE {} SET deleted = 1, update_time = now() WHERE id = $1",
+        "UPDATE {} SET deleted = 1, update_time = now() WHERE id = $1{tenant_pred}",
         spec.table
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(id)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id);
+    if spec.tenant_scoped {
+        query = query.bind(tenant_id);
+    }
+    query
         .execute(pool)
         .await
         .map_err(|_| AppError::internal("failed to delete record"))?;
@@ -1275,15 +1796,24 @@ async fn yudao_delete(
 async fn yudao_delete_list(
     pool: &DbPool,
     spec: YudaoSpec,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     for id in split_i64_ids(&params) {
+        let tenant_pred = if spec.tenant_scoped {
+            " AND tenant_id = $2"
+        } else {
+            ""
+        };
         let sql = format!(
-            "UPDATE {} SET deleted = 1, update_time = now() WHERE id = $1",
+            "UPDATE {} SET deleted = 1, update_time = now() WHERE id = $1{tenant_pred}",
             spec.table
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(id)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id);
+        if spec.tenant_scoped {
+            query = query.bind(tenant_id);
+        }
+        query
             .execute(pool)
             .await
             .map_err(|_| AppError::internal("failed to delete record"))?;
@@ -1448,20 +1978,41 @@ fn is_core_kind(kind: &str) -> bool {
     )
 }
 
+/// 租户隔离的 core 资源（表带 tenant_id，数据按当前租户过滤/落库）；
+/// menu/dict/tenant/tenant_package 为平台级共享数据，不隔离。
+fn core_tenant_scoped(kind: &str) -> bool {
+    matches!(kind, "dept" | "post")
+}
+
 async fn core_page(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: QueryParams,
 ) -> Result<Json<ApiResponse<Page<Value>>>, AppError> {
     let page_no = params.page_no.unwrap_or(1).max(1);
     let page_size = params.page_size.unwrap_or(10).clamp(1, 200);
     let offset = (page_no - 1) * page_size;
-    let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(core_count_sql(kind)?))
+    let scoped = core_tenant_scoped(kind);
+    let count_sql = format!(
+        "{}{}",
+        core_count_sql(kind)?,
+        if scoped { " AND tenant_id = $1" } else { "" }
+    );
+    let mut total_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+    if scoped {
+        total_query = total_query.bind(tenant_id);
+    }
+    let total = total_query
         .fetch_one(pool)
         .await
         .map_err(|_| AppError::internal("failed to count records"))?;
     let select_sql = core_select_sql(kind, true)?;
-    let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(select_sql))
+    let mut list_query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(select_sql));
+    if scoped {
+        list_query = list_query.bind(tenant_id);
+    }
+    let rows = list_query
         .bind(page_size)
         .bind(offset)
         .fetch_all(pool)
@@ -1470,9 +2021,18 @@ async fn core_page(
     Ok(Json(ApiResponse::new(Page { list: rows, total })))
 }
 
-async fn core_list(pool: &DbPool, kind: &str) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
+async fn core_list(
+    pool: &DbPool,
+    kind: &str,
+    tenant_id: i64,
+) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
+    let scoped = core_tenant_scoped(kind);
     let select_sql = core_select_sql(kind, false)?;
-    let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(select_sql))
+    let mut query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(select_sql));
+    if scoped {
+        query = query.bind(tenant_id);
+    }
+    let rows = query
         .fetch_all(pool)
         .await
         .map_err(|_| AppError::internal("failed to list records"))?;
@@ -1482,11 +2042,21 @@ async fn core_list(pool: &DbPool, kind: &str) -> Result<Json<ApiResponse<Vec<Val
 async fn core_get(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
     let id = parse_i64_param(&params, "id")?;
-    let row = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(core_get_sql(kind)?))
-        .bind(id)
+    let scoped = core_tenant_scoped(kind);
+    let sql = format!(
+        "{}{}",
+        core_get_sql(kind)?,
+        if scoped { " AND tenant_id = $2" } else { "" }
+    );
+    let mut query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql)).bind(id);
+    if scoped {
+        query = query.bind(tenant_id);
+    }
+    let row = query
         .fetch_optional(pool)
         .await
         .map_err(|_| AppError::internal("failed to get record"))?
@@ -1497,6 +2067,7 @@ async fn core_get(
 async fn core_create(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     payload: Value,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
     let id = match kind {
@@ -1521,8 +2092,8 @@ async fn core_create(
         .fetch_one(pool)
         .await,
         "dept" => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO system_dept (id, name, parent_id, sort, phone, email, status)
-             VALUES (nextval('system_dept_seq'),$1,$2,$3,$4,$5,$6) RETURNING id",
+            "INSERT INTO system_dept (id, name, parent_id, sort, phone, email, status, tenant_id)
+             VALUES (nextval('system_dept_seq'),$1,$2,$3,$4,$5,$6,$7) RETURNING id",
         )
         .bind(str_field(&payload, "name"))
         .bind(i64_field(&payload, "parentId", 0))
@@ -1530,17 +2101,19 @@ async fn core_create(
         .bind(opt_str_field(&payload, "phone"))
         .bind(opt_str_field(&payload, "email"))
         .bind(i16_field(&payload, "status", 0))
+        .bind(tenant_id)
         .fetch_one(pool)
         .await,
         "post" => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO system_post (id, code, name, sort, status, remark)
-             VALUES (nextval('system_post_seq'),$1,$2,$3,$4,$5) RETURNING id",
+            "INSERT INTO system_post (id, code, name, sort, status, remark, tenant_id)
+             VALUES (nextval('system_post_seq'),$1,$2,$3,$4,$5,$6) RETURNING id",
         )
         .bind(str_field(&payload, "code"))
         .bind(str_field(&payload, "name"))
         .bind(i32_field(&payload, "sort", 0))
         .bind(i16_field(&payload, "status", 0))
         .bind(opt_str_field(&payload, "remark"))
+        .bind(tenant_id)
         .fetch_one(pool)
         .await,
         "dict_type" => sqlx::query_scalar::<_, i64>(
@@ -1600,6 +2173,7 @@ async fn core_create(
 async fn core_update(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     payload: Value,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     let id = parse_i64_value(&payload["id"])?;
@@ -1624,10 +2198,10 @@ async fn core_update(
         .bind(bool_field(&payload, "alwaysShow", true))
         .execute(pool)
         .await,
-        "dept" => sqlx::query("UPDATE system_dept SET name=$2, parent_id=$3, sort=$4, phone=$5, email=$6, status=$7, update_time=now() WHERE id=$1 AND deleted=0")
-            .bind(id).bind(str_field(&payload, "name")).bind(i64_field(&payload, "parentId", 0)).bind(i32_field(&payload, "sort", 0)).bind(opt_str_field(&payload, "phone")).bind(opt_str_field(&payload, "email")).bind(i16_field(&payload, "status", 0)).execute(pool).await,
-        "post" => sqlx::query("UPDATE system_post SET code=$2, name=$3, sort=$4, status=$5, remark=$6, update_time=now() WHERE id=$1 AND deleted=0")
-            .bind(id).bind(str_field(&payload, "code")).bind(str_field(&payload, "name")).bind(i32_field(&payload, "sort", 0)).bind(i16_field(&payload, "status", 0)).bind(opt_str_field(&payload, "remark")).execute(pool).await,
+        "dept" => sqlx::query("UPDATE system_dept SET name=$2, parent_id=$3, sort=$4, phone=$5, email=$6, status=$7, update_time=now() WHERE id=$1 AND deleted=0 AND tenant_id=$8")
+            .bind(id).bind(str_field(&payload, "name")).bind(i64_field(&payload, "parentId", 0)).bind(i32_field(&payload, "sort", 0)).bind(opt_str_field(&payload, "phone")).bind(opt_str_field(&payload, "email")).bind(i16_field(&payload, "status", 0)).bind(tenant_id).execute(pool).await,
+        "post" => sqlx::query("UPDATE system_post SET code=$2, name=$3, sort=$4, status=$5, remark=$6, update_time=now() WHERE id=$1 AND deleted=0 AND tenant_id=$7")
+            .bind(id).bind(str_field(&payload, "code")).bind(str_field(&payload, "name")).bind(i32_field(&payload, "sort", 0)).bind(i16_field(&payload, "status", 0)).bind(opt_str_field(&payload, "remark")).bind(tenant_id).execute(pool).await,
         "dict_type" => sqlx::query("UPDATE system_dict_type SET name=$2, type=$3, status=$4, remark=$5, update_time=now() WHERE id=$1 AND deleted=0")
             .bind(id).bind(str_field(&payload, "name")).bind(str_field(&payload, "type")).bind(i16_field(&payload, "status", 0)).bind(opt_str_field(&payload, "remark")).execute(pool).await,
         "dict_data" => sqlx::query("UPDATE system_dict_data SET sort=$2, label=$3, value=$4, dict_type=$5, status=$6, color_type=$7, css_class=$8, remark=$9, update_time=now() WHERE id=$1 AND deleted=0")
@@ -1648,11 +2222,21 @@ async fn core_update(
 async fn core_delete(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     let id = parse_i64_param(&params, "id")?;
-    sqlx::query(sqlx::AssertSqlSafe(core_delete_sql(kind)?))
-        .bind(id)
+    let scoped = core_tenant_scoped(kind);
+    let sql = format!(
+        "{}{}",
+        core_delete_sql(kind)?,
+        if scoped { " AND tenant_id = $2" } else { "" }
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id);
+    if scoped {
+        query = query.bind(tenant_id);
+    }
+    query
         .execute(pool)
         .await
         .map_err(|_| AppError::internal("failed to delete record"))?;
@@ -1662,11 +2246,21 @@ async fn core_delete(
 async fn core_delete_list(
     pool: &DbPool,
     kind: &str,
+    tenant_id: i64,
     params: HashMap<String, String>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
+    let scoped = core_tenant_scoped(kind);
+    let sql = format!(
+        "{}{}",
+        core_delete_sql(kind)?,
+        if scoped { " AND tenant_id = $2" } else { "" }
+    );
     for id in split_i64_ids(&params) {
-        sqlx::query(sqlx::AssertSqlSafe(core_delete_sql(kind)?))
-            .bind(id)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone())).bind(id);
+        if scoped {
+            query = query.bind(tenant_id);
+        }
+        query
             .execute(pool)
             .await
             .map_err(|_| AppError::internal("failed to delete record"))?;
@@ -1688,16 +2282,23 @@ fn core_count_sql(kind: &str) -> Result<&'static str, AppError> {
 }
 
 fn core_select_sql(kind: &str, paged: bool) -> Result<String, AppError> {
-    let suffix = if paged { " LIMIT $1 OFFSET $2" } else { "" };
+    // 租户隔离资源：tenant 谓词占首个占位符，LIMIT/OFFSET 顺延。
+    let scoped = core_tenant_scoped(kind);
+    let (tenant_pred, suffix) = match (scoped, paged) {
+        (true, true) => (" AND tenant_id = $1", " LIMIT $2 OFFSET $3"),
+        (true, false) => (" AND tenant_id = $1", ""),
+        (false, true) => ("", " LIMIT $1 OFFSET $2"),
+        (false, false) => ("", ""),
+    };
     let sql = match kind {
         "menu" => format!(
             "SELECT jsonb_build_object('id', menu.id, 'name', menu.name, 'permission', menu.permission, 'type', menu.type, 'sort', menu.sort, 'parentId', menu.parent_id, 'path', menu.path, 'icon', menu.icon, 'component', menu.component, 'componentName', menu.component_name, 'activeMenuId', menu.active_menu_id, 'activeMenuName', active.name, 'status', menu.status, 'visible', menu.visible, 'keepAlive', menu.keep_alive, 'alwaysShow', menu.always_show, 'createTime', menu.create_time) FROM system_menu menu LEFT JOIN system_menu active ON active.id=menu.active_menu_id AND active.deleted=0 WHERE menu.deleted=0 ORDER BY menu.sort, menu.id{suffix}"
         ),
         "dept" => format!(
-            "SELECT jsonb_build_object('id', id, 'name', name, 'parentId', parent_id, 'sort', sort, 'leaderUserId', leader_user_id, 'phone', phone, 'email', email, 'status', status, 'createTime', create_time) FROM system_dept WHERE deleted=0 ORDER BY sort, id{suffix}"
+            "SELECT jsonb_build_object('id', id, 'name', name, 'parentId', parent_id, 'sort', sort, 'leaderUserId', leader_user_id, 'phone', phone, 'email', email, 'status', status, 'createTime', create_time) FROM system_dept WHERE deleted=0{tenant_pred} ORDER BY sort, id{suffix}"
         ),
         "post" => format!(
-            "SELECT jsonb_build_object('id', id, 'code', code, 'name', name, 'sort', sort, 'status', status, 'remark', remark, 'createTime', create_time) FROM system_post WHERE deleted=0 ORDER BY sort, id{suffix}"
+            "SELECT jsonb_build_object('id', id, 'code', code, 'name', name, 'sort', sort, 'status', status, 'remark', remark, 'createTime', create_time) FROM system_post WHERE deleted=0{tenant_pred} ORDER BY sort, id{suffix}"
         ),
         "dict_type" => format!(
             "SELECT jsonb_build_object('id', id, 'name', name, 'type', type, 'status', status, 'remark', remark, 'createTime', create_time) FROM system_dict_type WHERE deleted=0 ORDER BY id DESC{suffix}"
@@ -1804,7 +2405,9 @@ async fn oauth2_token_page(
         YudaoSpec {
             table: "system_oauth2_access_token",
             seq: "system_oauth2_access_token_seq",
+            tenant_scoped: false,
         },
+        current_tenant_id(&user)?,
         params,
     )
     .await
@@ -1821,7 +2424,9 @@ async fn oauth2_token_delete(
         YudaoSpec {
             table: "system_oauth2_access_token",
             seq: "system_oauth2_access_token_seq",
+            tenant_scoped: false,
         },
+        current_tenant_id(&user)?,
         params,
     )
     .await
@@ -1838,7 +2443,9 @@ async fn social_user_page(
         YudaoSpec {
             table: "system_social_user",
             seq: "system_social_user_seq",
+            tenant_scoped: true,
         },
+        current_tenant_id(&user)?,
         params,
     )
     .await
@@ -1855,7 +2462,9 @@ async fn social_user_get(
         YudaoSpec {
             table: "system_social_user",
             seq: "system_social_user_seq",
+            tenant_scoped: true,
         },
+        current_tenant_id(&user)?,
         params,
     )
     .await
@@ -1871,7 +2480,9 @@ async fn social_user_list(
         YudaoSpec {
             table: "system_social_user",
             seq: "system_social_user_seq",
+            tenant_scoped: true,
         },
+        current_tenant_id(&user)?,
     )
     .await
 }
@@ -1886,7 +2497,9 @@ async fn social_user_bind_list(
         YudaoSpec {
             table: "system_social_user_bind",
             seq: "system_social_user_bind_seq",
+            tenant_scoped: true,
         },
+        current_tenant_id(&user)?,
     )
     .await
 }
@@ -1897,10 +2510,76 @@ async fn user_page(
     Query(params): Query<QueryParams>,
 ) -> Result<Json<ApiResponse<Page<Value>>>, AppError> {
     require(&user, "system:user:query")?;
-    let users =
-        super::data_scope::visible_user_values(&state.pool, &user, current_tenant_id(&user)?)
-            .await?;
+    let tenant_id = current_tenant_id(&user)?;
+    let mut users =
+        super::data_scope::visible_user_values(&state.pool, &user, tenant_id).await?;
+    // deptId：左侧部门树过滤（含子部门）。树按 parent_id 向下递归取子孙集合
+    // （限定当前租户），再对内存用户集过滤（同 keyword 的做法）。
+    if let Some(dept_id) = params.dept_id.filter(|id| *id > 0) {
+        let subtree = dept_subtree_ids(&state.pool, dept_id, tenant_id).await?;
+        users.retain(|value| {
+            value
+                .get("deptId")
+                .and_then(Value::as_i64)
+                .is_some_and(|id| subtree.contains(&id))
+        });
+    }
+    // keyword：username/nickname 大小写不敏感包含。数据来自
+    // visible_user_values 的内存集合，内存过滤最省事（免动数据范围 SQL）。
+    if let Some(keyword) = params.keyword.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        let keyword = keyword.to_uppercase();
+        let hit = |value: &Value, key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map(|s| s.to_uppercase().contains(&keyword))
+                .unwrap_or(false)
+        };
+        users.retain(|value| hit(value, "username") || hit(value, "nickname"));
+    }
+    // userIds：select-modal 传的精确 id 集合（逗号分隔）。空/无参数不过滤；
+    // 两个参数可空并存（同时给按时取交集）。
+    if let Some(raw) = params.user_ids.as_deref() {
+        let ids: Vec<i64> = raw
+            .split(',')
+            .filter_map(|id| id.trim().parse().ok())
+            .collect();
+        if !ids.is_empty() {
+            users.retain(|value| {
+                value
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|id| ids.contains(&id))
+            });
+        }
+    }
     Ok(Json(ApiResponse::new(paginate(users, params))))
+}
+
+/// 部门子树 id 集合（含自身）：user_page 左侧部门树过滤用。
+/// 递归深度上限防异常成环（正常 ≤3 级）。限定当前租户。
+async fn dept_subtree_ids(
+    pool: &sqlx::PgPool,
+    dept_id: i64,
+    tenant_id: i64,
+) -> Result<std::collections::HashSet<i64>, AppError> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "WITH RECURSIVE subtree AS (
+             SELECT d.id, 0 AS depth FROM system_dept d
+             WHERE d.id=$1 AND d.deleted=0 AND d.tenant_id=$2
+             UNION ALL
+             SELECT d.id, s.depth+1 FROM system_dept d
+             JOIN subtree s ON d.parent_id=s.id
+             WHERE d.deleted=0 AND d.tenant_id=$2 AND s.depth < 8
+         )
+         SELECT id FROM subtree",
+    )
+    .bind(dept_id)
+    .bind(tenant_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read dept subtree"))?;
+    Ok(ids.into_iter().collect())
 }
 
 async fn user_list(
@@ -2012,13 +2691,13 @@ async fn user_create(
     .map_err(|_| AppError::bad_request("post does not exist"))?;
     super::user_relations::replace_roles(
         &mut transaction,
+        Some(&user),
         id,
         &role_ids,
-        &user.username,
         tenant_id,
     )
     .await
-    .map_err(|_| AppError::bad_request("role does not exist"))?;
+    .map_err(|error| AppError::bad_request(error.to_string()))?;
     transaction
         .commit()
         .await
@@ -2043,6 +2722,16 @@ async fn user_update(
         .begin()
         .await
         .map_err(|_| AppError::internal("failed to begin user update"))?;
+    let previous_dept: Option<i64> = sqlx::query_scalar(
+        "SELECT dept_id FROM system_users WHERE id=$1 AND deleted=0 AND tenant_id=$2",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|_| AppError::internal("failed to read user"))?
+    .flatten();
+    let next_dept = opt_i64_field(&payload, "deptId");
     sqlx::query(
         "UPDATE system_users SET nickname=$2, remark=$3, dept_id=$4, email=$5, mobile=$6,
          sex=$7, avatar=$8, status=$9, updater=$10, update_time=now()
@@ -2084,13 +2773,22 @@ async fn user_update(
     if payload.get("roleIds").is_some() {
         super::user_relations::replace_roles(
             &mut transaction,
+            Some(&user),
             id,
             &i64_vec_field(&payload, "roleIds"),
-            &user.username,
             tenant_id,
         )
         .await
-        .map_err(|_| AppError::bad_request("role does not exist"))?;
+        .map_err(|error| AppError::bad_request(error.to_string()))?;
+    } else if next_dept != previous_dept {
+        // 调动部门但未同时重配角色：现有挂载角色必须仍覆盖新部门。
+        super::role_binding::ensure_roles_cover_dept(
+            &mut *transaction,
+            id,
+            next_dept,
+            tenant_id,
+        )
+        .await?;
     }
     transaction
         .commit()
@@ -2195,6 +2893,11 @@ async fn user_delete(
         .begin()
         .await
         .map_err(|_| AppError::internal("failed to begin user deletion"))?;
+    if is_bootstrap_tenant_admin(&mut transaction, id).await? {
+        return Err(AppError::bad_request(
+            "租户引导管理员不可删除；账号随租户删除一并移除",
+        ));
+    }
     let deleted = sqlx::query(
         "UPDATE system_users SET deleted=1, update_time=now()
          WHERE id = $1 AND tenant_id = $2 AND deleted = 0",
@@ -2233,6 +2936,11 @@ async fn user_delete_list(
         .await
         .map_err(|_| AppError::internal("failed to begin user deletion"))?;
     for id in split_i64_ids(&params) {
+        if is_bootstrap_tenant_admin(&mut transaction, id).await? {
+            return Err(AppError::bad_request(
+                "租户引导管理员不可删除；账号随租户删除一并移除",
+            ));
+        }
         let deleted = sqlx::query(
             "UPDATE system_users SET deleted=1, updater=$2, update_time=now()
              WHERE id = $1 AND tenant_id = $3 AND deleted = 0",
@@ -2266,20 +2974,57 @@ async fn role_page(
     Query(params): Query<QueryParams>,
 ) -> Result<Json<ApiResponse<Page<Value>>>, AppError> {
     require(&user, "system:role:query")?;
-    Ok(Json(ApiResponse::new(paginate(
-        role_values(&state.pool, current_tenant_id(&user)?).await?,
-        params,
-    ))))
+    let tenant_id = current_tenant_id(&user)?;
+    let mut values = role_values(&state.pool, tenant_id).await?;
+    // 左侧部门树过滤：挂载在该部门（含子树）的角色；全局角色（dept_id=0）
+    // 不受部门限制，任何部门视角下都显示，否则存量全局角色会被树“藏掉”。
+    if let Some(dept_id) = params.dept_id.filter(|id| *id != 0) {
+        let subtree = dept_subtree_ids(&state.pool, dept_id, tenant_id).await?;
+        values.retain(|value| {
+            value["deptId"].as_i64().is_none_or(|mount| {
+                mount == 0 || subtree.contains(&mount)
+            })
+        });
+    }
+    Ok(Json(ApiResponse::new(paginate(values, params))))
 }
 
 async fn role_list(
     user: CurrentUser,
     State(state): State<SystemState>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
     require(&user, "system:role:query")?;
-    Ok(Json(ApiResponse::new(
-        role_values(&state.pool, current_tenant_id(&user)?).await?,
-    )))
+    let tenant_id = current_tenant_id(&user)?;
+    let mut values = role_values(&state.pool, tenant_id).await?;
+    // assignableDeptId：只返回可分配给该部门的角色（挂载规则双侧过滤），
+    // includeUserHeld：并集该用户已持有的角色（编辑视图不出现幽灵 id）。
+    if let Some(dept_raw) = params.get("assignableDeptId") {
+        if let Ok(dept_id) = dept_raw.trim().parse::<i64>() {
+            let held_user_id = params
+                .get("includeUserHeld")
+                .and_then(|raw| raw.trim().parse::<i64>().ok());
+            let mut conn = state
+                .pool
+                .acquire()
+                .await
+                .map_err(|_| AppError::internal("failed to read roles"))?;
+            let allowed = super::role_binding::assignable_role_ids(
+                &mut conn,
+                &user,
+                (dept_id != 0).then_some(dept_id),
+                held_user_id,
+                tenant_id,
+            )
+            .await?;
+            values.retain(|value| {
+                value["id"]
+                    .as_i64()
+                    .is_some_and(|id| allowed.contains(&id))
+            });
+        }
+    }
+    Ok(Json(ApiResponse::new(values)))
 }
 
 async fn role_get(
@@ -2305,10 +3050,17 @@ async fn role_create(
     require(&user, "system:role:create")?;
     let tenant_id = current_tenant_id(&user)?;
     let data_scope_dept_ids = string_list_field(&payload, "dataScopeDeptIds");
+    let dept_id = opt_i64_field(&payload, "deptId").unwrap_or(0);
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|_| AppError::internal("failed to read dept"))?;
+    super::role_binding::validate_role_mount(&mut conn, Some(&user), dept_id, tenant_id).await?;
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO system_role
-         (id, code, name, sort, data_scope, data_scope_dept_ids, status, type, remark, creator, updater, tenant_id)
-         VALUES (nextval('system_role_seq'), $1, $2, $3, $4, $5, $6, 2, $7, $8, $8, $9)
+         (id, code, name, sort, data_scope, data_scope_dept_ids, status, type, remark, creator, updater, tenant_id, dept_id)
+         VALUES (nextval('system_role_seq'), $1, $2, $3, $4, $5, $6, 2, $7, $8, $8, $9, $10)
          RETURNING id",
     )
     .bind(payload["code"].as_str().unwrap_or(""))
@@ -2320,6 +3072,7 @@ async fn role_create(
     .bind(opt_str_field(&payload, "remark"))
     .bind(&user.username)
     .bind(tenant_id)
+    .bind(dept_id)
     .fetch_one(&state.pool)
     .await
     .map_err(|_| AppError::bad_request("role code already exists"))?;
@@ -2332,17 +3085,41 @@ async fn role_update(
     Json(payload): Json<Value>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     require(&user, "system:role:update")?;
-    role_update_unchecked(&state, payload, current_tenant_id(&user)?).await
+    role_update_unchecked(&state, Some(&user), payload, current_tenant_id(&user)?).await
 }
 
 async fn role_update_unchecked(
     state: &SystemState,
+    operator: Option<&CurrentUser>,
     payload: Value,
     tenant_id: i64,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     let id = parse_i64_value(&payload["id"])?;
     let data_scope_dept_ids = string_list_field(&payload, "dataScopeDeptIds");
-    let updated = sqlx::query("UPDATE system_role SET name=$2, code=$3, sort=$4, data_scope=$5, status=$6, remark=$7, data_scope_dept_ids=$8, update_time=now() WHERE id=$1 AND deleted=0 AND tenant_id=$9")
+    let dept_id = opt_i64_field(&payload, "deptId").unwrap_or(0);
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|_| AppError::internal("failed to read dept"))?;
+    super::role_binding::validate_role_mount(&mut conn, operator, dept_id, tenant_id).await?;
+    if dept_id != 0 {
+        let previous_dept: i64 = sqlx::query_scalar(
+            "SELECT dept_id FROM system_role WHERE id=$1 AND deleted=0 AND tenant_id=$2",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|_| AppError::internal("failed to read role"))?
+        .unwrap_or(0);
+        if dept_id != previous_dept {
+            // 改挂载点：现有分配者的部门必须都落在新子树内，不产生孤儿分配。
+            super::role_binding::ensure_holders_within_mount(&mut conn, id, dept_id, tenant_id)
+                .await?;
+        }
+    }
+    let updated = sqlx::query("UPDATE system_role SET name=$2, code=$3, sort=$4, data_scope=$5, status=$6, remark=$7, data_scope_dept_ids=$8, dept_id=$9, update_time=now() WHERE id=$1 AND deleted=0 AND tenant_id=$10")
         .bind(id)
         .bind(payload["name"].as_str().unwrap_or(""))
         .bind(payload["code"].as_str().unwrap_or(""))
@@ -2351,6 +3128,7 @@ async fn role_update_unchecked(
         .bind(i16_field(&payload, "status", 0))
         .bind(opt_str_field(&payload, "remark"))
         .bind(data_scope_dept_ids)
+        .bind(dept_id)
         .bind(tenant_id)
         .execute(&state.pool)
         .await
@@ -2402,20 +3180,24 @@ async fn role_delete_list(
 async fn role_values(pool: &DbPool, tenant_id: i64) -> Result<Vec<Value>, AppError> {
     sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object(
-            'id', id,
-            'name', name,
-            'code', code,
-            'sort', sort,
-            'status', status,
-            'type', type,
-            'remark', remark,
-            'dataScope', data_scope,
-            'dataScopeDeptIds', COALESCE(NULLIF(data_scope_dept_ids, ''), '[]')::jsonb,
-            'createTime', create_time
+            'id', system_role.id,
+            'name', system_role.name,
+            'code', system_role.code,
+            'sort', system_role.sort,
+            'status', system_role.status,
+            'type', system_role.type,
+            'remark', system_role.remark,
+            'dataScope', system_role.data_scope,
+            'dataScopeDeptIds', COALESCE(NULLIF(system_role.data_scope_dept_ids, ''), '[]')::jsonb,
+            'deptId', system_role.dept_id,
+            'deptName', COALESCE(dept.name, ''),
+            'createTime', system_role.create_time
          )
          FROM system_role
-         WHERE deleted = 0 AND tenant_id = $1
-         ORDER BY type, sort, id",
+         LEFT JOIN system_dept dept
+           ON dept.id = system_role.dept_id AND dept.deleted = 0
+         WHERE system_role.deleted = 0 AND system_role.tenant_id = $1
+         ORDER BY system_role.type, system_role.sort, system_role.id",
     )
     .bind(tenant_id)
     .fetch_all(pool)
@@ -2465,9 +3247,9 @@ async fn permission_assign_user_roles(
     .fetch_one(&mut *tx)
     .await
     .map_err(|_| AppError::not_found("user not found"))?;
-    super::user_relations::replace_roles(&mut tx, user_id, &role_ids, &user.username, tenant_id)
+    super::user_relations::replace_roles(&mut tx, Some(&user), user_id, &role_ids, tenant_id)
         .await
-        .map_err(|_| AppError::bad_request("role does not exist"))?;
+        .map_err(|error| AppError::bad_request(error.to_string()))?;
     tx.commit()
         .await
         .map_err(|_| AppError::internal("failed to assign roles"))?;
@@ -2475,6 +3257,91 @@ async fn permission_assign_user_roles(
         crate::cache::invalidate_current_user(&state, cache_user_id).await;
     }
     Ok(Json(ApiResponse::new(())))
+}
+
+/// 按部门批量分配角色（合并语义：只增不减，不动用户已有的其他角色）。
+/// deptId 指部门，includeChildren=true 时覆盖整个子树；对目标用户的现有
+/// 角色并集 roleIds，挂载规则逐用户校验（replace_roles 内），任一用户失败
+/// 则整体回滚并指明用户与原因。
+async fn permission_assign_dept_roles(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Json(payload): Json<Value>,
+) -> Result<Json<ApiResponse<i64>>, AppError> {
+    require(&user, "system:permission:assign-user-role")?;
+    let dept_id = parse_i64_value(&payload["deptId"])?;
+    let include_children = payload["includeChildren"].as_bool().unwrap_or(false);
+    let role_ids = i64_vec_field(&payload, "roleIds");
+    if role_ids.is_empty() {
+        return Err(AppError::bad_request("roleIds is required"));
+    }
+    let tenant_id = current_tenant_id(&user)?;
+    // 目标部门集合：仅本部门，或含子树。
+    let target_depts: Vec<i64> = if include_children {
+        let mut ids: Vec<i64> =
+            dept_subtree_ids(&state.pool, dept_id, tenant_id).await?.into_iter().collect();
+        ids.sort_unstable();
+        ids
+    } else {
+        vec![dept_id]
+    };
+    if target_depts.is_empty() {
+        return Err(AppError::bad_request("部门不存在"));
+    }
+    let placeholders = expand_in_placeholders(&target_depts, 2);
+    // 占位符展开的动态 SQL（受控输入：仅占位符计数）。
+    let user_ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM system_users
+         WHERE deleted = 0 AND tenant_id = $1 AND dept_id IN ({placeholders})"
+    )))
+    .bind(tenant_id)
+    .bind_in(&target_depts)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to list dept users"))?;
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AppError::internal("failed to assign dept roles"))?;
+    let mut affected: i64 = 0;
+    for target_user_id in &user_ids {
+        let existing: Vec<i64> = sqlx::query_scalar(
+            "SELECT role_id FROM system_user_role WHERE user_id = $1 AND deleted = 0",
+        )
+        .bind(target_user_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|_| AppError::internal("failed to read user roles"))?;
+        let mut merged = existing.clone();
+        for role_id in &role_ids {
+            if !merged.contains(role_id) {
+                merged.push(*role_id);
+            }
+        }
+        if merged == existing {
+            continue; // 该用户已持有全部所选角色
+        }
+        super::user_relations::replace_roles(
+            &mut tx,
+            Some(&user),
+            *target_user_id,
+            &merged,
+            tenant_id,
+        )
+        .await
+        .map_err(|error| {
+            AppError::bad_request(format!("用户 #{target_user_id}: {error}"))
+        })?;
+        affected += 1;
+    }
+    tx.commit()
+        .await
+        .map_err(|_| AppError::internal("failed to assign dept roles"))?;
+    if affected > 0 {
+        crate::cache::invalidate_all_current_users(&state).await;
+    }
+    Ok(Json(ApiResponse::new(affected)))
 }
 
 async fn permission_role_menus(
@@ -2487,6 +3354,26 @@ async fn permission_role_menus(
         .get("roleId")
         .and_then(|id| id.parse::<i64>().ok())
         .ok_or_else(|| AppError::bad_request("roleId is required"))?;
+    // tenant_admin 的菜单授权即套餐（单一数据源）：读回返回套餐集合，
+    // 而非可能滞后的 role_menu 快照。
+    let role: Option<(String, i64)> = sqlx::query_as(
+        "SELECT code, tenant_id FROM system_role WHERE id=$1 AND deleted=0",
+    )
+    .bind(role_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read role"))?;
+    if let Some((code, role_tenant_id)) = &role {
+        if code == "tenant_admin" {
+            if let Some(allowed) =
+                active_tenant_package_menu_ids(&state.pool, *role_tenant_id).await?
+            {
+                let mut ids: Vec<i64> = allowed.into_iter().collect();
+                ids.sort_unstable();
+                return Ok(Json(ApiResponse::new(ids)));
+            }
+        }
+    }
     let ids = sqlx::query_scalar::<_, i64>(
         "SELECT menu_id FROM system_role_menu WHERE role_id = $1 AND deleted=0 ORDER BY menu_id",
     )
@@ -2510,21 +3397,87 @@ async fn permission_assign_role_menus(
         .begin()
         .await
         .map_err(|_| AppError::internal("failed to assign role menus"))?;
+    // 角色（标识 + 归属租户）：
+    // - tenant_admin 的菜单由套餐推导（单一数据源），不可单独分配；
+    // - 其他角色的外卖单必须落在其归属租户的套餐内（护栏：授权表不再
+    //   积累套餐外快照）；同时 INSERT 补写 tenant_id（历史缺失导致孤儿）。
+    let Some((role_code, role_tenant_id)): Option<(String, i64)> = sqlx::query_as(
+        "SELECT code, tenant_id FROM system_role WHERE id=$1 AND deleted=0",
+    )
+    .bind(role_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| AppError::internal("failed to read role"))?
+    else {
+        return Err(AppError::not_found("role not found"));
+    };
+    if role_code == "tenant_admin" {
+        return Err(AppError::bad_request(
+            "租户管理员菜单由套餐决定，不可单独分配（在租户套餐中调整）",
+        ));
+    }
+    if let Some(allowed) =
+        active_tenant_package_menu_ids(&state.pool, role_tenant_id).await?
+    {
+        let offending: Vec<i64> = menu_ids
+            .iter()
+            .filter_map(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str().and_then(|id| id.parse::<i64>().ok()))
+            })
+            .filter(|id| !allowed.contains(id))
+            .collect();
+        if !offending.is_empty() {
+            return Err(AppError::bad_request(format!(
+                "菜单不在租户套餐内，请先在套餐中勾选：{offending:?}"
+            )));
+        }
+    }
+    // 解析提交的菜单 id（数字或数字字符串）。
+    let submitted: Vec<i64> = menu_ids
+        .iter()
+        .filter_map(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|id| id.parse::<i64>().ok()))
+        })
+        .collect();
+    // 祖先闭包：目录是菜单树载体，授权只含页面时侧边栏同样挂不上树，
+    // 保存前向上补齐缺失目录（结构性写入，不扩大可访问页面范围）。
+    let mut written: std::collections::HashSet<i64> =
+        submitted.iter().copied().collect();
+    if !submitted.is_empty() {
+        let edges: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, parent_id FROM system_menu WHERE deleted = 0",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|_| AppError::internal("failed to read menu tree"))?;
+        let parent_of: std::collections::HashMap<i64, i64> = edges.into_iter().collect();
+        for id in &submitted {
+            let mut cursor = *id;
+            for _ in 0..16 {
+                let Some(parent) = parent_of.get(&cursor).copied() else {
+                    break;
+                };
+                if parent == 0 || !written.insert(parent) {
+                    break;
+                }
+                cursor = parent;
+            }
+        }
+    }
     sqlx::query("UPDATE system_role_menu SET deleted=1, update_time=now() WHERE role_id = $1")
         .bind(role_id)
         .execute(&mut *tx)
         .await
         .map_err(|_| AppError::internal("failed to assign role menus"))?;
-    for menu_id in menu_ids {
-        let Some(menu_id) = menu_id
-            .as_i64()
-            .or_else(|| menu_id.as_str().and_then(|id| id.parse::<i64>().ok()))
-        else {
-            continue;
-        };
-        sqlx::query("INSERT INTO system_role_menu (id, role_id, menu_id, deleted) VALUES (nextval('system_role_menu_seq'), $1, $2, 0)")
+    for menu_id in written {
+        sqlx::query("INSERT INTO system_role_menu (id, role_id, menu_id, deleted, tenant_id) VALUES (nextval('system_role_menu_seq'), $1, $2, 0, $3)")
             .bind(role_id)
             .bind(menu_id)
+            .bind(role_tenant_id)
             .execute(&mut *tx)
             .await
             .map_err(|_| AppError::bad_request("menu does not exist"))?;
@@ -2571,7 +3524,96 @@ async fn menu_list(
     State(state): State<SystemState>,
 ) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
     require(&user, "system:menu:query")?;
-    core_list(&state.pool, "menu").await
+    let tenant_id = current_tenant_id(&user)?;
+    let Json(response) = core_list(&state.pool, "menu", tenant_id).await?;
+    let Some(allowed) = active_tenant_package_menu_ids(&state.pool, tenant_id).await? else {
+        return Ok(Json(response));
+    };
+    let mut response = response;
+    response
+        .data
+        .retain(|row| row.get("id").and_then(Value::as_i64).is_some_and(|id| allowed.contains(&id)));
+    Ok(Json(response))
+}
+
+/// 活跃租户的套餐菜单范围（单一数据源）：套餐缺失（package_id=0，平台）
+/// 或套餐行不存在/停用时返回 None——不限制；否则返回「套餐 menu_ids +
+/// 全部祖先目录」的闭包。祖先补齐是必须的：套餐可能只勾页面不勾目录，
+/// 目录是菜单树的载体（无 permission、纯结构），精确过滤会把目录滤掉、
+/// 子菜单成孤儿，树渲染散架。菜单管理页与角色授权树共用本范围。
+async fn active_tenant_package_menu_ids(
+    pool: &DbPool,
+    tenant_id: i64,
+) -> Result<Option<std::collections::HashSet<i64>>, AppError> {
+    let row: Option<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT t.package_id, p.menu_ids
+         FROM system_tenant t
+         LEFT JOIN system_tenant_package p
+           ON p.id = t.package_id AND p.deleted = 0 AND p.status = 0
+         WHERE t.id = $1 AND t.deleted = 0",
+    )
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read tenant package"))?;
+    let Some((package_id, menu_ids)) = row else {
+        return Ok(None);
+    };
+    if package_id == 0 {
+        return Ok(None);
+    }
+    let Some(raw) = menu_ids else {
+        return Ok(None);
+    };
+    let selected: std::collections::HashSet<i64> =
+        serde_json::from_str::<Vec<Value>>(&raw)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|value| value.as_i64())
+            .collect();
+    // 祖先闭包：全菜单 (id, parent_id) 映射，逐个向上补目录（深度上限防环）。
+    let edges: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, parent_id FROM system_menu WHERE deleted = 0",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read menu tree"))?;
+    let parent_of: std::collections::HashMap<i64, i64> = edges.into_iter().collect();
+    let mut scope = selected.clone();
+    for id in &selected {
+        let mut cursor = *id;
+        for _ in 0..16 {
+            let Some(parent) = parent_of.get(&cursor).copied() else {
+                break;
+            };
+            if parent == 0 || !scope.insert(parent) {
+                break; // 到根，或祖先已在集合中（其祖先必然已补）
+            }
+            cursor = parent;
+        }
+    }
+    Ok(Some(scope))
+}
+
+/// 菜单分页：同 menu_list 的套餐过滤（租户语境只看套餐内菜单）。
+async fn menu_page(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+    Query(params): Query<QueryParams>,
+) -> Result<Json<ApiResponse<Page<Value>>>, AppError> {
+    require(&user, "system:menu:query")?;
+    let tenant_id = current_tenant_id(&user)?;
+    let Json(response) = core_page(&state.pool, "menu", tenant_id, params).await?;
+    let Some(allowed) = active_tenant_package_menu_ids(&state.pool, tenant_id).await? else {
+        return Ok(Json(response));
+    };
+    let mut response = response;
+    response
+        .data
+        .list
+        .retain(|row| row.get("id").and_then(Value::as_i64).is_some_and(|id| allowed.contains(&id)));
+    response.data.total = response.data.list.len() as i64;
+    Ok(Json(response))
 }
 
 async fn operate_log_page(
@@ -2592,9 +3634,10 @@ async fn operate_log_page(
                 logs.create_time AT TIME ZONE 'UTC' AS created_at
          FROM system_operate_log logs
          LEFT JOIN system_users users ON users.id = logs.user_id AND users.deleted = 0
-         WHERE logs.deleted = 0
+         WHERE logs.deleted = 0 AND logs.tenant_id = $1
          ORDER BY logs.create_time DESC",
     )
+    .bind(current_tenant_id(&user)?)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| AppError::internal("failed to list operate logs"))?;
@@ -2613,9 +3656,10 @@ async fn login_log_page(
                 username, result, user_ip, user_agent, tenant_id,
                 create_time AT TIME ZONE 'UTC' AS create_time
          FROM system_login_log
-         WHERE deleted = 0
+         WHERE deleted = 0 AND tenant_id = $1
          ORDER BY create_time DESC",
     )
+    .bind(current_tenant_id(&user)?)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| AppError::internal("failed to list login logs"))?;

@@ -4,10 +4,21 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use rustset_framework_security::{CurrentUser, SecurityError};
+use rustset_framework_security::{CurrentUser, Permission, SecurityError};
 use uuid::Uuid;
 
 use crate::{SystemState, cache, infrastructure};
+
+/// 租户切换请求头（前端 accessStore.visitTenantId）。
+const VISIT_TENANT_HEADER: &str = "visit-tenant-id";
+
+/// 是否允许跨租户访问：超管，或持有「租户切换」按钮权限（菜单 5010）。
+fn may_visit_tenants(user: &CurrentUser) -> bool {
+    user.role_codes.iter().any(|code| code == "super_admin")
+        || Permission::new("system:tenant:visit")
+            .map(|permission| user.can(&permission))
+            .unwrap_or(false)
+}
 
 #[derive(Clone)]
 pub struct DatabaseAuthState {
@@ -79,6 +90,37 @@ pub async fn authenticate_from_database(
     // Tenant ownership is authoritative in the freshly loaded account, not in
     // a cached authorization snapshot (which may predate a tenant transfer).
     current_user.tenant_id = account.tenant_id.clone();
+    // 租户切换：持有 system:tenant:visit（或超管）的管理员可按 visit-tenant-id
+    // 头把数据视角切到目标租户（启用且未删除，否则静默回退本租户）。
+    // current_user 是缓存条目的独立副本，改租户不污染缓存；权限集仍取本账号，
+    // 数据隔离由各查询的 tenant_id 过滤保证。
+    if let Some(visit_tenant) = request
+        .headers()
+        .get(VISIT_TENANT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<i64>().ok())
+    {
+        let own_tenant = current_user
+            .tenant_id
+            .as_deref()
+            .and_then(|id| id.parse::<i64>().ok());
+        if own_tenant != Some(visit_tenant) && may_visit_tenants(&current_user) {
+            let visitable = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM system_tenant
+                     WHERE id = $1 AND deleted = 0 AND status = 0
+                 )",
+            )
+            .bind(visit_tenant)
+            .fetch_one(&auth.state.pool)
+            .await
+            .unwrap_or(false);
+            if visitable {
+                current_user.tenant_id = Some(visit_tenant.to_string());
+            }
+        }
+    }
     request.extensions_mut().insert(current_user);
     Ok(next.run(request).await)
 }

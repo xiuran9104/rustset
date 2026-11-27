@@ -2,6 +2,7 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 
 import { computed, onActivated, onMounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 import { useUserStore } from '@vben/stores';
@@ -155,9 +156,9 @@ const [Grid, gridApi] = useVbenVxeGrid({
   gridOptions: {
     columns: [
       { field: 'ecs_name', title: '策略单名称', minWidth: 180 },
-      { field: 'application_name', title: '归属应用', width: 120 },
-      { field: 'fw_firewall_name', title: '防火墙', width: 100 },
-      { field: 'addresses', title: '源地址 → 目的地址', width: 240, slots: { default: 'addresses' } },
+      { field: 'application_name', title: '归属应用', minWidth: 120 },
+      { field: 'fw_firewall_name', title: '防火墙', minWidth: 100 },
+      { field: 'addresses', title: '源地址 → 目的地址', minWidth: 240, slots: { default: 'addresses' } },
       { field: 'fw_dest_port', title: '端口', width: 80 },
       { field: 'fw_protocol', title: '协议', width: 70 },
       { field: 'risk_level', title: '风险', width: 90, slots: { default: 'risk' } },
@@ -202,7 +203,40 @@ async function fetchData() {
     message.error('加载失败');
   }
 }
-onMounted(() => gridApi.query());
+const route = useRoute();
+
+onMounted(async () => {
+  gridApi.query();
+  // 闭环入口：从网络策略台账跳转，预填该策略字段发起变更申请。
+  const fromPolicy = Number(route.query.fromPolicy);
+  if (fromPolicy) {
+    const { getNetworkPolicyList } = await import('#/api/scan/network-policy');
+    const list = (await getNetworkPolicyList().catch(() => [])) as any[];
+    const policy = list.find((item) => item.id === fromPolicy);
+    if (policy) {
+      await fetchData(); // 应用列表等参考数据先就位（含工单/待办）
+      openCreate();
+      form.value.ecs_name = policy.ecs_name || '';
+      form.value.fw_firewall_name = policy.fw_firewall_name || '';
+      form.value.fw_source_zone = policy.fw_source_zone || '';
+      form.value.fw_source_address = policy.fw_source_address || '';
+      form.value.fw_dest_zone = policy.fw_dest_zone || '';
+      form.value.fw_dest_address = policy.fw_dest_address || '';
+      form.value.fw_dest_port = policy.fw_dest_port || '';
+      form.value.fw_protocol = policy.fw_protocol || 'TCP';
+      form.value.fw_direction = policy.fw_direction || '正向';
+      form.value.fw_valid_until = policy.fw_valid_until || '';
+      // 归属应用按名称回填（表单以 application_id 为准）
+      const app = applications.value.find(
+        (item) => item.name === policy.application_name,
+      );
+      if (app) {
+        form.value.application_id = app.id;
+        form.value.application_name = app.name;
+      }
+    }
+  }
+});
 onActivated(() => gridApi.query());
 
 function openCreate() {
@@ -300,17 +334,21 @@ async function handleDeliver(ticket: NetworkTicket) {
 
 <template>
   <Page auto-content-height>
-    <div style="padding: 16px">
-      <a-radio-group
-        v-model:value="activeTab"
-        button-style="solid"
-        style="margin-bottom: 8px"
-        @change="gridApi.query()"
-      >
-        <a-radio-button v-for="tab in tabs" :key="tab.key" :value="tab.key">
-          {{ tab.label }}
-        </a-radio-button>
-      </a-radio-group>
+    <a-page-header
+      title="网络策略工单"
+      sub-title="防火墙策略申请、审批与下发"
+      style="padding: 0; margin-bottom: 8px"
+    />
+    <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
+      <a-tab-pane v-for="tab in tabs" :key="tab.key">
+        <template #tab>{{ tab.label }}
+          <a-badge
+            :count="tab.statuses.length ? data.filter(ticket=>tab.statuses.includes(ticket.ticket_status || '')).length : data.length"
+            :number-style="{ backgroundColor: '#8c8c8c' }"
+          />
+        </template>
+      </a-tab-pane>
+    </a-tabs>
 
       <Grid table-title="网络策略工单">
         <template #toolbar-tools>
@@ -406,7 +444,7 @@ async function handleDeliver(ticket: NetworkTicket) {
             </a-popconfirm>
           </a-space>
         </template>
-      </Grid>
+    </Grid>
 
       <!-- 流程审批弹窗（本页直审） -->
       <FlowActionModal
@@ -540,6 +578,5 @@ async function handleDeliver(ticket: NetworkTicket) {
           </a-row>
         </a-form>
       </a-modal>
-    </div>
   </Page>
 </template>

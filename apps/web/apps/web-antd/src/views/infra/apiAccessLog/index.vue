@@ -28,7 +28,7 @@ function handleRefresh() {
 /** 导出表格 */
 async function handleExport() {
   const data = await exportApiAccessLog(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: 'API 访问日志.xls', source: data });
+  downloadFileFromBlobPart({ fileName: 'API 访问日志.xlsx', source: data });
 }
 
 /** 查看 API 访问日志详情 */

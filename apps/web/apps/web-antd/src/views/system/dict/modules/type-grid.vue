@@ -36,7 +36,7 @@ function handleRefresh() {
 /** 导出表格 */
 async function handleExport() {
   const data = await exportDictType(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: '字典类型.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '字典类型.xlsx', source: data });
 }
 
 /** 创建字典类型 */

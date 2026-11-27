@@ -69,7 +69,7 @@ notification/ticket_wait/llm/knowledge/agent）。AI 三类节点与 auto 同路
 推进与退避重试，节点字段清单经 `GET /infra/flow-node-types` 下发给画布
 编辑器（definition.rs）。
 
-**自动动作注册表**（12 个，actions.rs `ACTIONS`；失败统一退避重试
+**自动动作注册表**（13 个，actions.rs `ACTIONS`；失败统一退避重试
 5/10/20s，3 次后 failed，可人工重试）：
 
 - `firewall_push`：payload 带 fw* 字段；走自动化开关/熔断/审计
@@ -85,11 +85,18 @@ notification/ticket_wait/llm/knowledge/agent）。AI 三类节点与 auto 同路
   context：`risk_port_hit`/`risk_level`/`risk_port_rules`/`risk_ports`；
   网络策略申请流程用作主管审批前的检测与会签触发条件。
 - `register_terminal`：终端入账（0070），MAC/人员/网络域写
-  `infra_terminal` 台账，同 MAC 幂等覆盖；分配 IP 取 assign_ip 步骤
+  `infra_terminal` 台账，同 MAC 幂等覆盖；分配 IP 优先 0078 预留行
+  （allocate_terminal_ip 已分配并转 active），旧实例回退 assign_ip 步骤
   备注中的 IPv4，payload `requestedIp` 兜底。
+- `allocate_terminal_ip`：终端 IP 按部门 VLAN 自动分配（0078）——payload
+  `deptId`（normalize_applicant 带出）向上递归取第一个绑定 VLAN，事务级
+  advisory lock 内取网段最小空闲地址（排除网关/保留段/已占用，含终端台账
+  存量 IP），写 `infra_ip_allocation`（reserved）与 context.ip_allocation；
+  实例取消/拒绝/失败收尾自动释放预留，终端退役经 update_terminal 释放。
 - `update_terminal`：终端变更（0071），params: macAddress/operation
-  （retire=置 retired；update=非空字段覆盖使用人/部门/IP/期限）；台账
-  只读，一切变更经「终端变更申请流程」审批后到达。
+  （retire=置 retired 并释放地址；update=非空字段覆盖使用人/部门/IP/期限，
+  换 IP 时同步换地址池占用）；低风险字段可台账直改（0073），高风险变更经
+  「终端变更申请流程」审批后到达。
 - `ticket_approve` / `ticket_provision` / `ticket_deliver`：工单链吸收
   （0063），复用 approve_core（含防火墙自动化）/ provisioning::run
   （tofu 供应）/ deliver_core；ticketId 直填或从实例 biz_id 解析。

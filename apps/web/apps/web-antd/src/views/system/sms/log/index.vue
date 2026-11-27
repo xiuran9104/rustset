@@ -25,7 +25,7 @@ function handleRefresh() {
 /** 导出表格 */
 async function handleExport() {
   const data = await exportSmsLog(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: '短信日志.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '短信日志.xlsx', source: data });
 }
 
 /** 查看短信日志详情 */

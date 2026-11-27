@@ -30,7 +30,9 @@ import {
 } from '#/api/system/notify/message';
 import { getSimpleTenantList } from '#/api/system/tenant';
 import { $t } from '#/locales';
-import { router } from '#/router';
+import { generateAccess } from '#/router/access';
+import { resetRoutes, router } from '#/router';
+import { accessRoutes } from '#/router/routes';
 import { useAuthStore } from '#/store';
 import LoginForm from '#/views/_core/authentication/login.vue';
 
@@ -39,7 +41,7 @@ const authStore = useAuthStore();
 const accessStore = useAccessStore();
 const { hasAccessByCodes } = useAccess();
 const { destroyWatermark, updateWatermark } = useWatermark();
-const { closeOtherTabs, refreshTab } = useTabs();
+const { closeOtherTabs } = useTabs();
 
 const notifications = ref<NotificationItem[]>([]);
 const unreadCount = ref(0);
@@ -172,10 +174,31 @@ async function handleTenantChange(tenant: SystemTenantApi.Tenant) {
   }
   // 设置访问租户 ID
   accessStore.setVisitTenantId(tenant.id as number);
-  // 关闭其他标签页，只保留当前页
+  // 菜单/权限按访问租户重算。重建必须在处理器内完成：若当前路径与导航
+  // 目标相同，router.push 是重复导航、路由守卫不会执行，菜单会停留在
+  // 清空态（表现为侧边栏空白，需手动刷新）。
+  try {
+    await authStore.fetchUserInfo();
+  } catch {
+    message.error('切换租户失败：权限信息加载失败');
+    return;
+  }
+  // 清掉旧租户的动态路由，再按新权限信息整棵重建
+  resetRoutes();
+  const { accessibleMenus, accessibleRoutes } = await generateAccess({
+    roles: userStore.userRoles ?? [],
+    router,
+    routes: accessRoutes,
+  });
+  accessStore.setAccessMenus(accessibleMenus);
+  accessStore.setAccessRoutes(accessibleRoutes);
+  accessStore.setIsAccessChecked(true);
+  // 当前页可能不在新租户套餐内：统一切回工作台（静态路由恒可用）
   await closeOtherTabs();
-  // 刷新当前页面
-  await refreshTab();
+  const target = userStore.userInfo?.homePath || preferences.app.defaultHomePath;
+  if (router.currentRoute.value.path !== target) {
+    await router.push(target);
+  }
   // 提示切换成功
   message.success(`切换当前租户为: ${tenant.name}`);
 }

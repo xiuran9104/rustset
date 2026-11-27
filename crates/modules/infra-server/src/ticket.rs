@@ -161,11 +161,15 @@ async fn create(
             .or_insert(Value::String(user.username.clone()));
         obj.entry("applicantName".to_string())
             .or_insert(Value::String(user.username.clone()));
-        // 客户=申请人：政务云场景提单人就是资源归属人，无需替谁申请
+        // 客户=申请人：政务云场景提单人就是资源归属人，无需替谁申请。
+        // 用户名跨租户不唯一：租户优先命中（同 dept::resolve_user_dept_id 语义）。
         let customer_id: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM system_users WHERE username=$1 AND deleted=0 LIMIT 1",
+            "SELECT id FROM system_users
+             WHERE username=$1 AND deleted=0
+             ORDER BY (tenant_id=$2) DESC, id LIMIT 1",
         )
         .bind(&user.username)
+        .bind(tenant.id())
         .fetch_optional(&s.pool)
         .await
         .ok()
@@ -794,6 +798,42 @@ async fn insert_delivered_ledger_row(
             value
         }
     };
+    // 部门绑定（0081）：使用人 → 部门；未绑使用人时按申请人/创建人用户名
+    // 租户优先解析（resolve_user_dept_id 同款语义，此处事务内联查询）。
+    let dept_id: Option<i64> = match opt_i64_field("customerUserId") {
+        Some(user_id) => {
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT dept_id FROM system_users WHERE id=$1 AND deleted=0",
+            )
+            .bind(user_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| AppError::internal("failed to read user dept"))?
+            .flatten()
+        }
+        None => {
+            let username = str_field("applicantName");
+            let username = if username.is_empty() {
+                str_field("createdBy")
+            } else {
+                username
+            };
+            if username.is_empty() {
+                None
+            } else {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT dept_id FROM system_users
+                     WHERE username=$1 AND deleted=0 AND dept_id IS NOT NULL
+                     ORDER BY (tenant_id=$2) DESC, id LIMIT 1",
+                )
+                .bind(username)
+                .bind(tenant.id())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|_| AppError::internal("failed to read user dept"))?
+            }
+        }
+    };
     // 归属兜底：工单未绑应用但带了应用名时，按同租户名称认领或自动建户。
     let application_id = match opt_i64_field("applicationId") {
         Some(id) => Some(id),
@@ -816,12 +856,13 @@ async fn insert_delivered_ledger_row(
                     Some(existing) => Some(existing),
                     None => Some(sqlx::query_scalar::<_, i64>(
                         "INSERT INTO infra_business_application
-                         (id, name, description, creator, updater, tenant_id)
+                         (id, name, description, dept_id, creator, updater, tenant_id)
                          VALUES (nextval('infra_business_application_seq'), $1,
-                                 '由资源工单自动建户', 'system', 'system', $2)
+                                 '由资源工单自动建户', $2, 'system', 'system', $3)
                          RETURNING id",
                     )
                     .bind(&name)
+                    .bind(dept_id)
                     .bind(tenant.id())
                     .fetch_one(&mut **tx)
                     .await
@@ -861,10 +902,11 @@ async fn insert_delivered_ledger_row(
              (id, ecs_name, ecs_status, cloud_region, cloud_category, customer_name,
               customer_user_id, management_ip, cpu_cores, memory_gb, deployment_type,
               machine_room_id, contract_name, application_id, application_name, project_name,
-              expire_at, application_status, delivery_status, remarks, creator, updater, tenant_id)
+              expire_at, application_status, delivery_status, remarks, dept_id,
+              creator, updater, tenant_id)
              VALUES (nextval('infra_physical_resource_seq'), $1, $2, $3, $4, $5,
                      $6, $7, $8, $9, 'standalone', $10, $11, $12, $13, $14, $15,
-                     '已批准', '已交付', $16, $17, $17, $18)",
+                     '已批准', '已交付', $16, $17, $18, $18, $19)",
         )
         .bind(str_field("ecsName"))
         .bind(ecs_status)
@@ -882,6 +924,7 @@ async fn insert_delivered_ledger_row(
         .bind(opt_str_field("projectName"))
         .bind(opt_str_field("expireAt"))
         .bind(&remark)
+        .bind(dept_id)
         .bind(operator)
         .bind(tenant.id())
         .execute(&mut **tx)
@@ -947,11 +990,11 @@ async fn insert_delivered_ledger_row(
               cpu_cores, memory_gb, system_disk, system_disk_size_gb, ip_address,
               cloud_platform_id, platform_name, zone_name,
               contract_name, application_id, application_name, project_name, expire_at,
-              application_status, delivery_status, remarks, creator, updater, tenant_id)
+              application_status, delivery_status, remarks, dept_id, creator, updater, tenant_id)
              VALUES (nextval('infra_cloud_resource_seq'), $1, $2, $3, $4, $5,
                      $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
                      $16, $17, $18, $19, $20, $21, $22, $23,
-                     '已批准', '已交付', $24, $25, $25, $26)",
+                     '已批准', '已交付', $24, $25, $26, $26, $27)",
         )
         .bind(str_field("ecsName"))
         .bind(ecs_status)
@@ -984,6 +1027,7 @@ async fn insert_delivered_ledger_row(
         .bind(opt_str_field("projectName"))
         .bind(opt_str_field("expireAt"))
         .bind(&remark)
+        .bind(dept_id)
         .bind(operator)
         .bind(tenant.id())
         .execute(&mut **tx)

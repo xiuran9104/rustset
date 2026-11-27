@@ -37,6 +37,8 @@ pub mod object_storage;
 pub mod asset;
 mod business;
 mod cloud_platform;
+/// 部门解析辅助（0081 资产台账部门绑定；与 VLAN 网段划分无关）。
+pub(crate) mod dept;
 mod inspection;
 mod provider;
 mod resource_scope;
@@ -45,6 +47,8 @@ mod room;
 mod security;
 pub mod task;
 pub mod ticket;
+// VLAN 配置与终端 IP 按部门分配（0078）：工作流 allocate_terminal_ip 动作复用。
+pub mod vlan;
 // workflow：产品内流程引擎（定义/实例/步骤推进）。
 pub(crate) mod workflow;
 mod zone;
@@ -200,6 +204,7 @@ pub fn routes(state: InfraState) -> ApiRouter {
         .merge(zone::routes())
         .merge(security::routes())
         .merge(asset::routes())
+        .merge(vlan::routes())
         .merge(business::routes())
         .merge(ticket::routes())
         .merge(workflow::routes())

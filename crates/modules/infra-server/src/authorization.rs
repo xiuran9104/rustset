@@ -234,6 +234,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         Some("infra:terminal:delete"),
     ),
     (
+        "DELETE",
+        "/infra/vlan/delete",
+        Some("infra:vlan:delete"),
+    ),
+    (
         "GET",
         "/infra/api-access-log/export-excel",
         Some("infra:api-access-log:export"),
@@ -619,8 +624,18 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/infra/task/get", Some("infra:task:query")),
     ("GET", "/infra/task/list", Some("infra:task:query")),
     ("GET", "/infra/task/page", Some("infra:task:query")),
+    (
+        "GET",
+        "/infra/terminal-ip/eligible-vlans",
+        Some("infra:flow-instance:start"),
+    ),
     ("GET", "/infra/terminal/list", Some("infra:terminal:query")),
     ("GET", "/infra/terminal/page", Some("infra:terminal:query")),
+    ("GET", "/infra/vlan/dept-list", Some("infra:vlan:query")),
+    ("GET", "/infra/vlan/eligible", Some("infra:vlan:query")),
+    ("GET", "/infra/vlan/list", Some("infra:vlan:query")),
+    ("GET", "/infra/vlan/page", Some("infra:vlan:query")),
+    ("GET", "/infra/vlan/usage", Some("infra:vlan:query")),
     ("GET", "/upload/{*path}", Some("infra:file:query")),
     (
         "POST",
@@ -738,6 +753,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         Some("infra:flow-instance:operate"),
     ),
     ("POST", "/infra/inspection/run", Some("infra:task:execute")),
+    (
+        "POST",
+        "/infra/ip-allocation/release",
+        Some("infra:vlan:update"),
+    ),
     ("POST", "/infra/job/create", Some("infra:job:create")),
     ("POST", "/infra/job/sync", Some("infra:job:update")),
     (
@@ -806,6 +826,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "POST",
         "/infra/task/trigger-scan",
         Some("infra:task:execute"),
+    ),
+    (
+        "POST",
+        "/infra/vlan/create",
+        Some("infra:vlan:create"),
     ),
     (
         "PUT",
@@ -896,6 +921,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/inspection/baseline",
         Some("infra:asset:update"),
     ),
+    (
+        "PUT",
+        "/infra/ip-allocation/update",
+        Some("infra:vlan:update"),
+    ),
     ("PUT", "/infra/job/trigger", Some("infra:job:trigger")),
     ("PUT", "/infra/job/update", Some("infra:job:update")),
     ("PUT", "/infra/job/update-status", Some("infra:job:update")),
@@ -951,6 +981,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/terminal/update",
         Some("infra:terminal:update"),
     ),
+    (
+        "PUT",
+        "/infra/vlan/update",
+        Some("infra:vlan:update"),
+    ),
 ];
 
 pub async fn authorize(
@@ -1004,7 +1039,7 @@ mod tests {
 
     #[test]
     fn registry_covers_every_entry_with_sorted_keys() {
-        assert_eq!(ROUTE_PERMISSIONS.len(), 240);
+        assert_eq!(ROUTE_PERMISSIONS.len(), 251);
         for window in ROUTE_PERMISSIONS.windows(2) {
             assert!(
                 (window[0].0, window[0].1) < (window[1].0, window[1].1),

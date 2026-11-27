@@ -1,26 +1,54 @@
 <script lang="ts" setup>
 import type { Connection, Edge, Node } from '@vue-flow/core';
-import type { AssetOpsFlowApi } from '#/api/asset-ops/flow';
 
-import { nextTick, ref, watch } from 'vue';
+import type { HttpRequestParams, FlowEdgeDraft, FlowNodeDraft } from '../data';
 
+import { computed, nextTick, ref, watch } from 'vue';
 
+import dagre from '@dagrejs/dagre';
 import { Background } from '@vue-flow/background';
 import { Controls } from '@vue-flow/controls';
 import { MarkerType, VueFlow, useVueFlow } from '@vue-flow/core';
-import dagre from '@dagrejs/dagre';
 
-import { STEP_TYPES } from '../data';
+import { AUTO_ACTIONS, STEP_TYPES, TYPE_COLORS } from '../data';
 
-interface EditorStep extends AssetOpsFlowApi.FlowStep {
-  condField: string;
-  condOp: string;
-  condValue: string;
-  nextText: string;
-  [key: string]: any;
+/** simple-list 响应 DTO（仅声明面板所需字段） */
+interface RoleSimpleItem {
+  code: string;
+  name: string;
+}
+interface AgentPresetSimpleItem {
+  description?: string;
+  id: number;
+  name: string;
+}
+interface NotifyTemplateSimpleItem {
+  code: string;
+  name: string;
+}
+interface NotifyTemplatePageResult {
+  list?: NotifyTemplateSimpleItem[];
+}
+interface ModelSimpleItem {
+  id: number;
+  model: string;
+  name: string;
+}
+interface KnowledgeSimpleItem {
+  id: number;
+  name: string;
+}
+interface ToolSimpleItem {
+  id: number;
+  name: string;
 }
 
-const props = defineProps<{ steps: EditorStep[] }>();
+interface TypeOption {
+  label: string;
+  value: string;
+}
+
+const props = defineProps<{ steps: FlowNodeDraft[] }>();
 const emit = defineEmits(['update:steps']);
 
 const { fitView, onConnect, onEdgeDoubleClick, onNodeDoubleClick } =
@@ -28,19 +56,8 @@ const { fitView, onConnect, onEdgeDoubleClick, onNodeDoubleClick } =
 
 const nodes = ref<Node[]>([]);
 const edges = ref<Edge[]>([]);
-const selectedStep = ref<EditorStep | null>(null);
+const selectedStep = ref<FlowNodeDraft | null>(null);
 const selectedKey = ref('');
-
-const TYPE_COLORS: Record<string, string> = {
-  llm: '#6a5acd',
-  knowledge: '#20b2aa',
-  agent: '#ff1493',
-  approval: '#fa8c16',
-  manual: '#52c41a',
-  auto: '#1677ff',
-  notification: '#8c8c8c',
-  ticket_wait: '#722ed1',
-};
 
 // AI 资源选项（模型/知识库/工具/角色/Agent预设/通知模板）
 const modelOptions = ref<{ label: string; value: number }[]>([]);
@@ -53,8 +70,9 @@ const notifyTemplateOptions = ref<{ label: string; value: string }[]>([]);
 async function loadAIOptions() {
   const { requestClient } = await import('#/api/request');
   // 拉取系统角色列表
-  requestClient.get('/system/role/simple-list')
-    .then((list: any[]) => {
+  requestClient
+    .get<RoleSimpleItem[]>('/system/role/simple-list')
+    .then((list) => {
       roleOptions.value = (list ?? []).map((r) => ({
         label: `${r.name}（${r.code}）`,
         value: r.code,
@@ -62,8 +80,9 @@ async function loadAIOptions() {
     })
     .catch(() => {});
   // 拉取 Agent 预设列表
-  requestClient.get('/ai/agent-preset/simple-list')
-    .then((list: any[]) => {
+  requestClient
+    .get<AgentPresetSimpleItem[]>('/ai/agent-preset/simple-list')
+    .then((list) => {
       agentPresetOptions.value = (list ?? []).map((a) => ({
         label: `${a.name}（${a.description?.slice(0, 20) ?? ''}）`,
         value: a.id,
@@ -71,17 +90,21 @@ async function loadAIOptions() {
     })
     .catch(() => {});
   // 拉取通知模板列表
-  requestClient.get('/system/notify-template/page', { params: { pageNo: 1, pageSize: 100 } })
-    .then((page: any) => {
-      notifyTemplateOptions.value = (page?.list ?? []).map((t: any) => ({
+  requestClient
+    .get<NotifyTemplatePageResult>('/system/notify-template/page', {
+      params: { pageNo: 1, pageSize: 100 },
+    })
+    .then((page) => {
+      notifyTemplateOptions.value = (page?.list ?? []).map((t) => ({
         label: `${t.name}（${t.code}）`,
         value: t.code,
       }));
     })
     .catch(() => {});
   // 拉取 chat 模型列表
-  requestClient.get('/ai/model/simple-list', { params: { type: 'chat' } })
-    .then((list: any[]) => {
+  requestClient
+    .get<ModelSimpleItem[]>('/ai/model/simple-list', { params: { type: 'chat' } })
+    .then((list) => {
       modelOptions.value = (list ?? []).map((m) => ({
         label: `${m.name}（${m.model}）`,
         value: m.id,
@@ -89,8 +112,9 @@ async function loadAIOptions() {
     })
     .catch(() => {});
   // 拉取知识库列表
-  requestClient.get('/ai/knowledge/base/simple-list')
-    .then((list: any[]) => {
+  requestClient
+    .get<KnowledgeSimpleItem[]>('/ai/knowledge/base/simple-list')
+    .then((list) => {
       knowledgeOptions.value = (list ?? []).map((kb) => ({
         label: kb.name,
         value: kb.id,
@@ -98,8 +122,9 @@ async function loadAIOptions() {
     })
     .catch(() => {});
   // 拉取工具列表
-  requestClient.get('/ai/tool/simple-list')
-    .then((list: any[]) => {
+  requestClient
+    .get<ToolSimpleItem[]>('/ai/tool/simple-list')
+    .then((list) => {
       toolOptions.value = (list ?? []).map((t) => ({
         label: t.name,
         value: t.id,
@@ -108,6 +133,82 @@ async function loadAIOptions() {
     .catch(() => {});
 }
 loadAIOptions();
+
+// ---- 节点类型注册表：本地清单为准渲染，注册表多出的类型在下拉尾部追加 ----
+const registryStepTypes = ref<TypeOption[]>([]);
+const registryAutoActions = ref<TypeOption[]>([]);
+
+const stepTypeOptions = computed<TypeOption[]>(() => [
+  ...STEP_TYPES,
+  ...registryStepTypes.value.filter(
+    (t) => !STEP_TYPES.some((local) => local.value === t.value),
+  ),
+]);
+
+const autoActionOptions = computed<TypeOption[]>(() => [
+  ...AUTO_ACTIONS,
+  ...registryAutoActions.value.filter(
+    (a) => !AUTO_ACTIONS.some((local) => local.value === a.value),
+  ),
+]);
+
+async function loadNodeTypes() {
+  try {
+    const { getFlowNodeTypes } = await import('#/api/asset-ops/flow');
+    const list = await getFlowNodeTypes();
+    for (const def of list ?? []) {
+      if (!def?.type) continue;
+      if (def.color && !TYPE_COLORS[def.type]) {
+        TYPE_COLORS[def.type] = def.color;
+      }
+      if (
+        def.type !== 'auto' &&
+        !STEP_TYPES.some((t) => t.value === def.type)
+      ) {
+        registryStepTypes.value.push({
+          label: def.name || def.type,
+          value: def.type,
+        });
+      }
+      if (def.type === 'auto') {
+        const actionField = (def.fields ?? []).find((f) => f.key === 'action');
+        for (const option of actionField?.options ?? []) {
+          const value =
+            typeof option === 'string' ? option : String(option?.value ?? '');
+          if (!value || AUTO_ACTIONS.some((a) => a.value === value)) continue;
+          registryAutoActions.value.push({
+            label: (typeof option === 'string' ? '' : option?.label) || value,
+            value,
+          });
+        }
+      }
+    }
+  } catch {
+    // 注册表不可用时静默回退本地清单，保持编辑器可用
+  }
+}
+loadNodeTypes();
+
+/** 解析出口 JSON 文本，非法内容按无出口处理 */
+function parseNextEdges(text: string): FlowEdgeDraft[] {
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isFlowEdgeDraft);
+  } catch {
+    return [];
+  }
+}
+
+function isFlowEdgeDraft(value: unknown): value is FlowEdgeDraft {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'to' in value &&
+    typeof (value as { to?: unknown }).to === 'string'
+  );
+}
 
 // steps → nodes + edges
 function syncToCanvas() {
@@ -132,26 +233,19 @@ function syncToCanvas() {
 
   const edgeList: Edge[] = [];
   props.steps.forEach((step) => {
-    try {
-      const next = step.nextText ? JSON.parse(step.nextText) : [];
-      if (Array.isArray(next)) {
-        next.forEach((edge: any) => {
-          if (edge.to && edge.to !== step.key) {
-            edgeList.push({
-              id: `${step.key}->${edge.to}`,
-              source: step.key,
-              target: edge.to,
-              animated: true,
-              markerEnd: MarkerType.ArrowClosed,
-              label: edge.when ? '条件' : undefined,
-              style: { stroke: '#999' },
-            });
-            g.setEdge(step.key, edge.to);
-          }
+    for (const edge of parseNextEdges(step.nextText)) {
+      if (edge.to && edge.to !== step.key) {
+        edgeList.push({
+          id: `${step.key}->${edge.to}`,
+          source: step.key,
+          target: edge.to,
+          animated: true,
+          markerEnd: MarkerType.ArrowClosed,
+          label: edge.when ? '条件' : undefined,
+          style: { stroke: '#999' },
         });
+        g.setEdge(step.key, edge.to);
       }
-    } catch {
-      // JSON 无效时跳过
     }
   });
 
@@ -171,19 +265,21 @@ function syncToCanvas() {
 }
 
 // nodes + edges → steps
-function syncFromCanvas(): EditorStep[] {
+function syncFromCanvas(): FlowNodeDraft[] {
   const stepMap = new Map(props.steps.map((s) => [s.key, s]));
-  const result: EditorStep[] = [];
+  const result: FlowNodeDraft[] = [];
   for (const node of nodes.value) {
     const step = stepMap.get(node.id);
     if (!step) continue;
-    const outgoing = (edges.value as any[]).filter(
-      (e: { source: string }) => e.source === node.id,
-    );
+    // 用循环收集出口（vue-flow Edge 为大型联合类型，避免在泛型回调里推导）
+    const outgoing: { to: string }[] = [];
+    for (const edge of edges.value) {
+      if (edge.source === node.id) {
+        outgoing.push({ to: edge.target });
+      }
+    }
     step.nextText =
-      outgoing.length === 0
-        ? ''
-        : JSON.stringify(outgoing.map((e) => ({ to: e.target })));
+      outgoing.length === 0 ? '' : JSON.stringify(outgoing);
     result.push(step);
   }
   return result;
@@ -194,14 +290,10 @@ onConnect((connection: Connection) => {
   const source = props.steps.find((s) => s.key === connection.source);
   const target = props.steps.find((s) => s.key === connection.target);
   if (!source || !target || source.key === target.key) return;
-  try {
-    const next = source.nextText ? JSON.parse(source.nextText) : [];
-    if (Array.isArray(next) && !next.some((n: any) => n.to === target.key)) {
-      next.push({ to: target.key });
-      source.nextText = JSON.stringify(next);
-    }
-  } catch {
-    source.nextText = JSON.stringify([{ to: target.key }]);
+  const next = parseNextEdges(source.nextText);
+  if (!next.some((n) => n.to === target.key)) {
+    next.push({ to: target.key });
+    source.nextText = JSON.stringify(next);
   }
   edges.value.push({
     id: `${connection.source}->${connection.target}`,
@@ -217,15 +309,18 @@ onConnect((connection: Connection) => {
 onEdgeDoubleClick(({ edge }) => {
   const source = props.steps.find((s) => s.key === edge.source);
   if (source) {
-    try {
-      const next = source.nextText ? JSON.parse(source.nextText) : [];
-      const filtered = next.filter((n: any) => n.to !== edge.target);
-      source.nextText = filtered.length ? JSON.stringify(filtered) : '';
-    } catch {
-      // skip
+    const filtered = parseNextEdges(source.nextText).filter(
+      (n) => n.to !== edge.target,
+    );
+    source.nextText = filtered.length ? JSON.stringify(filtered) : '';
+  }
+  const remaining: Edge[] = [];
+  for (const item of edges.value) {
+    if (item.id !== edge.id) {
+      remaining.push(item);
     }
   }
-  edges.value = (edges.value as any[]).filter((e: { id: string }) => e.id !== edge.id);
+  edges.value = remaining;
   emitUpdate();
 });
 
@@ -243,7 +338,7 @@ function emitUpdate() {
 function addStep() {
   const index = props.steps.length;
   const key = `step_${index + 1}`;
-  const newStep: EditorStep = {
+  const newStep: FlowNodeDraft = {
     key,
     name: `新步骤 ${index + 1}`,
     type: 'approval',
@@ -264,13 +359,10 @@ function removeStep(key: string) {
     props.steps.splice(idx, 1);
     // 清除所有指向该步骤的出口
     props.steps.forEach((s) => {
-      try {
-        const next = s.nextText ? JSON.parse(s.nextText) : [];
-        s.nextText = JSON.stringify(next.filter((n: any) => n.to !== key));
-        if (s.nextText === '[]') s.nextText = '';
-      } catch {
-        // skip
-      }
+      const next = parseNextEdges(s.nextText);
+      if (next.length === 0) return;
+      const filtered = next.filter((n) => n.to !== key);
+      s.nextText = filtered.length ? JSON.stringify(filtered) : '';
     });
     if (selectedKey.value === key) {
       selectedStep.value = null;
@@ -279,6 +371,169 @@ function removeStep(key: string) {
     syncToCanvas();
     emitUpdate();
   }
+}
+
+function onStepTypeChange(value: unknown) {
+  if (selectedStep.value) {
+    selectedStep.value.type = value as FlowNodeDraft['type'];
+  }
+}
+
+function onAssigneeRoleChange(value: unknown) {
+  const step = selectedStep.value;
+  if (!step) return;
+  if (!step.config.assignee) step.config.assignee = {};
+  step.config.assignee.role = typeof value === 'string' ? value : undefined;
+}
+
+function onTemplateCodeChange(value: unknown) {
+  if (selectedStep.value) {
+    selectedStep.value.config.templateCode =
+      typeof value === 'string' ? value : undefined;
+  }
+}
+
+/** JSON 文本框 change → 抛弃非法输入、合法时写回 params（非对象输入忽略） */
+function onParamsJsonChange(e: Event) {
+  const step = selectedStep.value;
+  if (!step) return;
+  const target = e.target;
+  const text =
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      ? target.value
+      : '';
+  try {
+    const parsed: unknown = JSON.parse(text || '{}');
+    if (typeof parsed === 'object' && parsed !== null) {
+      step.config.params = parsed as Record<string, unknown>;
+    }
+  } catch {
+    // 非法 JSON 忽略，保留上次合法值
+  }
+}
+
+// ---- HTTP 请求节点（与后端 http_request 动作 params 形状一致，供 actions 复用） ----
+const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE'] as const;
+
+const httpParams = computed<HttpRequestParams>(() => {
+  const params = selectedStep.value?.config.params;
+  return (
+    typeof params === 'object' && params !== null ? params : {}
+  ) as HttpRequestParams;
+});
+
+const httpHeadersText = computed(() => {
+  const headers = httpParams.value.headers;
+  return headers && typeof headers === 'object'
+    ? JSON.stringify(headers)
+    : '';
+});
+
+const httpBodyText = computed(() => {
+  const body = httpParams.value.body;
+  return typeof body === 'string'
+    ? body
+    : body === undefined || body === null
+      ? ''
+      : JSON.stringify(body);
+});
+
+const httpSuccessStatusText = computed(() => {
+  const status = httpParams.value.successStatus;
+  if (typeof status === 'number') return String(status);
+  return Array.isArray(status) ? status.join(',') : '';
+});
+
+function setHttpParam(key: keyof HttpRequestParams, value: unknown) {
+  const step = selectedStep.value;
+  if (!step) return;
+  const base: Record<string, unknown> =
+    typeof step.config.params === 'object' && step.config.params !== null
+      ? { ...step.config.params }
+      : {};
+  if (value === '' || value === null || value === undefined) {
+    delete base[key];
+  } else {
+    base[key] = value;
+  }
+  step.config.params = base;
+}
+
+function onHttpMethodChange(value: unknown) {
+  setHttpParam('method', value);
+}
+
+function onHttpUrlChange(e: Event) {
+  const target = e.target;
+  setHttpParam(
+    'url',
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      ? target.value
+      : '',
+  );
+}
+
+function onHttpHeadersChange(e: Event) {
+  const target = e.target;
+  const text =
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      ? target.value
+      : '';
+  if (!text.trim()) {
+    setHttpParam('headers', '');
+    return;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      setHttpParam('headers', parsed as Record<string, unknown>);
+    }
+  } catch {
+    // 非法 JSON 忽略，保留上次合法值
+  }
+}
+
+function onHttpBodyChange(e: Event) {
+  const target = e.target;
+  setHttpParam(
+    'body',
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      ? target.value
+      : '',
+  );
+}
+
+function onHttpTimeoutChange(value: unknown) {
+  if (value === '' || value === null || value === undefined) {
+    setHttpParam('timeoutSeconds', '');
+    return;
+  }
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) {
+    setHttpParam('timeoutSeconds', seconds);
+  }
+}
+
+function onHttpSuccessStatusChange(e: Event) {
+  const target = e.target;
+  const text = (
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      ? target.value
+      : ''
+  ).trim();
+  if (!text) {
+    setHttpParam('successStatus', '');
+    return;
+  }
+  const statuses = text
+    .split(/[,，\s]+/)
+    .map((part) => Number(part))
+    .filter((n) => Number.isFinite(n));
+  if (statuses.length === 0) return;
+  setHttpParam(
+    'successStatus',
+    statuses.length === 1 ? statuses[0] : statuses,
+  );
 }
 
 watch(
@@ -331,10 +586,10 @@ watch(
             :value="selectedStep.type"
             class="w-full"
             size="small"
-            @change="(v: any) => (selectedStep!.type = v)"
+            @change="onStepTypeChange"
           >
             <a-select-option
-              v-for="t in STEP_TYPES"
+              v-for="t in stepTypeOptions"
               :key="t.value"
               :value="t.value"
             >
@@ -350,11 +605,8 @@ watch(
             size="small"
             placeholder="选择角色"
             show-search
-            :filter-option="(input: string, option: any) => option.label?.toLowerCase().includes(input.toLowerCase())"
-            @change="(v: any) => {
-              if (!selectedStep!.config.assignee) selectedStep!.config.assignee = {};
-              selectedStep!.config.assignee.role = v;
-            }"
+            :filter-option="(input: string, option?: { label?: string }) => option?.label?.toLowerCase().includes(input.toLowerCase()) ?? false"
+            @change="onAssigneeRoleChange"
           >
             <a-select-option
               v-for="r in roleOptions"
@@ -387,8 +639,8 @@ watch(
             size="small"
             placeholder="选择通知模板"
             show-search
-            :filter-option="(input: string, option: any) => option.label?.toLowerCase().includes(input.toLowerCase())"
-            @change="(v: any) => (selectedStep!.config.templateCode = v)"
+            :filter-option="(input: string, option?: { label?: string }) => option?.label?.toLowerCase().includes(input.toLowerCase()) ?? false"
+            @change="onTemplateCodeChange"
           >
             <a-select-option
               v-for="t in notifyTemplateOptions"
@@ -411,9 +663,7 @@ watch(
             :value="JSON.stringify(selectedStep.config.params ?? {})"
             size="small"
             placeholder='{"ticketName":"{{payload.ecsName}}"}'
-            @change="(e: any) => {
-              try { selectedStep!.config.params = JSON.parse(e.target.value || '{}'); } catch {}
-            }"
+            @change="onParamsJsonChange"
           />
           <div class="mt-1 text-xs text-gray-400" v-pre>
             参数键对应模板里的 {key} 占位符，如 ticketName → {ticketName}
@@ -426,18 +676,13 @@ watch(
             class="w-full"
             size="small"
           >
-            <a-select-option value="http_request">HTTP 请求</a-select-option>
-            <a-select-option value="start_flow">启动子流程</a-select-option>
-            <a-select-option value="firewall_push">防火墙下发</a-select-option>
-            <a-select-option value="trigger_scan">触发扫描</a-select-option>
-            <a-select-option value="create_ticket">创建工单</a-select-option>
-            <a-select-option value="set_context">写上下文</a-select-option>
-            <a-select-option value="ticket_approve">工单审批</a-select-option>
-            <a-select-option value="ticket_provision">工单供应</a-select-option>
-            <a-select-option value="ticket_deliver">工单交付</a-select-option>
-            <a-select-option value="check_risk_port">高危端口检查</a-select-option>
-            <a-select-option value="register_terminal">终端入账</a-select-option>
-            <a-select-option value="update_terminal">终端变更</a-select-option>
+            <a-select-option
+              v-for="a in autoActionOptions"
+              :key="a.value"
+              :value="a.value"
+            >
+              {{ a.label }}
+            </a-select-option>
           </a-select>
         </div>
         <div v-if="selectedStep.type === 'auto'">
@@ -450,11 +695,82 @@ watch(
             :value="JSON.stringify(selectedStep.config.params ?? {})"
             size="small"
             placeholder='{"url":"https://api.example.com/host/{{payload.ecsName}}", "successStatus":[200,204]}'
-            @change="(e: any) => {
-              try { selectedStep!.config.params = JSON.parse(e.target.value || '{}'); } catch {}
-            }"
+            @change="onParamsJsonChange"
           />
         </div>
+        <!-- HTTP 请求节点：params 形状与 http_request 动作一致，后端可直接复用 actions -->
+        <template v-if="selectedStep.type === 'http'">
+          <div class="flex gap-2">
+            <div style="width: 110px">
+              <div class="mb-1 text-xs text-gray-500">Method</div>
+              <a-select
+                :value="httpParams.method ?? 'GET'"
+                class="w-full"
+                size="small"
+                @change="onHttpMethodChange"
+              >
+                <a-select-option v-for="m in HTTP_METHODS" :key="m" :value="m">
+                  {{ m }}
+                </a-select-option>
+              </a-select>
+            </div>
+            <div class="flex-1">
+              <div class="mb-1 text-xs text-gray-500">超时（秒）</div>
+              <a-input-number
+                :value="httpParams.timeoutSeconds ?? 30"
+                :min="1"
+                size="small"
+                class="!w-full"
+                @change="onHttpTimeoutChange"
+              />
+            </div>
+          </div>
+          <div>
+            <div class="mb-1 text-xs text-gray-500">
+              URL
+              <span class="text-blue-400" v-pre>（支持 {{payload.x}} {{context.x}}）</span>
+            </div>
+            <a-textarea
+              :rows="2"
+              :value="httpParams.url ?? ''"
+              size="small"
+              placeholder="https://api.example.com/host/{{payload.ecsName}}"
+              @change="onHttpUrlChange"
+            />
+          </div>
+          <div>
+            <div class="mb-1 text-xs text-gray-500">Headers JSON</div>
+            <a-textarea
+              :rows="2"
+              :value="httpHeadersText"
+              size="small"
+              placeholder='{"Content-Type":"application/json"}'
+              @change="onHttpHeadersChange"
+            />
+          </div>
+          <div>
+            <div class="mb-1 text-xs text-gray-500">
+              Body
+              <span class="text-blue-400" v-pre>（支持 {{payload.x}} {{context.x}}）</span>
+            </div>
+            <a-textarea
+              :rows="3"
+              :value="httpBodyText"
+              size="small"
+              placeholder='{"name":"{{payload.ecsName}}"}'
+              @change="onHttpBodyChange"
+            />
+          </div>
+          <div>
+            <div class="mb-1 text-xs text-gray-500">成功状态码</div>
+            <a-input
+              :value="httpSuccessStatusText"
+              size="small"
+              placeholder="如 200 或 200,204，缺省 2xx"
+              @change="onHttpSuccessStatusChange"
+            />
+          </div>
+        </template>
         <!-- LLM 节点 -->
         <template v-if="selectedStep.type === 'llm'">
           <div>
@@ -464,7 +780,7 @@ watch(
               class="w-full"
               size="small"
               placeholder="选择 AI 模型"
-              @change="(v: any) => (selectedStep!.config.modelId = v)"
+              @change="(v: unknown) => (selectedStep!.config.modelId = v)"
             >
               <a-select-option v-for="m in modelOptions" :key="m.value" :value="m.value">
                 {{ m.label }}
@@ -516,7 +832,7 @@ watch(
               <a-select
                 :value="selectedStep.config.outputFormat ?? 'text'"
                 class="w-full" size="small"
-                @change="(v: any) => (selectedStep!.config.outputFormat = v)"
+                @change="(v: unknown) => (selectedStep!.config.outputFormat = v)"
               >
                 <a-select-option value="text">文本</a-select-option>
                 <a-select-option value="json">JSON 提取</a-select-option>
@@ -541,7 +857,7 @@ watch(
               class="w-full"
               size="small"
               placeholder="选择知识库"
-              @change="(v: any) => (selectedStep!.config.knowledgeIds = v)"
+              @change="(v: unknown) => (selectedStep!.config.knowledgeIds = v)"
             >
               <a-select-option v-for="kb in knowledgeOptions" :key="kb.value" :value="kb.value">
                 {{ kb.label }}
@@ -588,8 +904,8 @@ watch(
               size="small"
               placeholder="选择已配置的 AI Agent"
               show-search
-              :filter-option="(input: string, option: any) => option.label?.toLowerCase().includes(input.toLowerCase())"
-              @change="(v: any) => (selectedStep!.config.agentPresetId = v)"
+              :filter-option="(input: string, option?: { label?: string }) => option?.label?.toLowerCase().includes(input.toLowerCase()) ?? false"
+              @change="(v: unknown) => (selectedStep!.config.agentPresetId = v)"
             >
               <a-select-option
                 v-for="a in agentPresetOptions"

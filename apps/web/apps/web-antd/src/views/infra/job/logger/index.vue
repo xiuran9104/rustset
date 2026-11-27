@@ -24,7 +24,7 @@ const [DetailModal, detailModalApi] = useVbenModal({
 /** 导出表格 */
 async function handleExport() {
   const data = await exportJobLog(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: '任务日志.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '任务日志.xlsx', source: data });
 }
 
 /** 查看日志详情 */

@@ -48,6 +48,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -534,6 +536,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -817,6 +821,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -1058,6 +1064,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -1438,6 +1446,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -1534,6 +1544,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -1596,6 +1608,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -1798,6 +1812,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -2077,6 +2093,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -2419,6 +2437,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -2668,6 +2688,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -2917,6 +2939,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -3166,6 +3190,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -3449,6 +3475,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -3732,6 +3760,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -3981,6 +4011,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -4408,6 +4440,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -4479,6 +4513,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -5000,6 +5036,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -5249,6 +5287,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -5498,6 +5538,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -5781,6 +5823,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -6020,6 +6064,411 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/infra/vlan/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
+                    pageNo?: number | null;
+                    pageSize?: number | null;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_Page_for_AnyValue"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/vlan/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_Array_of_AnyValue"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/vlan/dept-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_Array_of_AnyValue"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/vlan/eligible": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_Array_of_AnyValue"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/vlan/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_AnyValue"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/vlan/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            /**
+             * @description VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。
+             *      绑定以 dept_ids 全量重建（create/update 同事务内替换）。
+             */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CreateVlanRequest"];
+                };
+            };
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_string"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/vlan/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            /**
+             * @description VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。
+             *      绑定以 dept_ids 全量重建（create/update 同事务内替换）。
+             */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UpdateVlanRequest"];
+                };
+            };
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_null"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/vlan/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_null"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/ip-allocation/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            /** @description 人工释放预留地址（误分配兜底）：仅 reserved 可释放。 */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ReleaseIpAllocationRequest"];
+                };
+            };
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_null"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/ip-allocation/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            /** @description 配置步人工改址：新地址必须仍在该 VLAN 网段内且未被占用。 */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UpdateIpAllocationRequest"];
+                };
+            };
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_null"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/infra/terminal-ip/eligible-vlans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiResponse_for_Array_of_AnyValue"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/infra/business-application/page": {
         parameters: {
             query?: never;
@@ -6030,6 +6479,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -6245,6 +6696,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -6528,6 +6981,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -6891,6 +7346,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -7144,6 +7601,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -7365,6 +7824,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -7736,6 +8197,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -8271,6 +8734,8 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。 */
+                    definitionName?: string | null;
                     pageNo?: number | null;
                     pageSize?: number | null;
                 };
@@ -8832,6 +9297,28 @@ export interface components {
             /** @default active */
             status: string;
         };
+        /**
+         * @description VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。
+         *      绑定以 dept_ids 全量重建（create/update 同事务内替换）。
+         */
+        CreateVlanRequest: {
+            cidr: string;
+            /** @default [] */
+            deptIds: number[];
+            /** @default  */
+            gateway: string;
+            name: string;
+            remarks?: string | null;
+            /** @default  */
+            reservedRanges: string;
+            /**
+             * Format: int16
+             * @default 0
+             */
+            status: number;
+            /** Format: int32 */
+            vlanId: number;
+        };
         DeliverResourceTicketRequest: {
             comment?: string | null;
             fileIds?: number[] | null;
@@ -8945,6 +9432,11 @@ export interface components {
         };
         QueryParams: {
             /**
+             * @description flow-instance/page 专用：按定义名过滤（便携 UPPER-LIKE）。
+             * @default null
+             */
+            definitionName: string | null;
+            /**
              * Format: int64
              * @default null
              */
@@ -8958,6 +9450,12 @@ export interface components {
         QueuedTaskResponse: {
             message: string;
             taskId: string;
+        };
+        /** @description 人工释放预留地址（误分配兜底）：仅 reserved 可释放。 */
+        ReleaseIpAllocationRequest: {
+            comment?: string | null;
+            /** Format: int64 */
+            id: number;
         };
         RiskMatchSummary: {
             /** Format: uint */
@@ -9159,6 +9657,13 @@ export interface components {
             zoneCode: string;
             zoneName: string;
         };
+        /** @description 配置步人工改址：新地址必须仍在该 VLAN 网段内且未被占用。 */
+        UpdateIpAllocationRequest: {
+            comment?: string | null;
+            /** Format: int64 */
+            id: number;
+            ipAddress: string;
+        };
         UpdateMachineRoomRequest: {
             address: string;
             areaSize?: string | null;
@@ -9302,6 +9807,30 @@ export interface components {
             shortName: string;
             /** @default active */
             status: string;
+        };
+        /**
+         * @description VLAN 配置（0078）：网段/网关/保留段 + 部门多对多绑定。
+         *      绑定以 dept_ids 全量重建（create/update 同事务内替换）。
+         */
+        UpdateVlanRequest: {
+            cidr: string;
+            /** @default [] */
+            deptIds: number[];
+            /** @default  */
+            gateway: string;
+            /** Format: int64 */
+            id: number;
+            name: string;
+            remarks?: string | null;
+            /** @default  */
+            reservedRanges: string;
+            /**
+             * Format: int16
+             * @default 0
+             */
+            status: number;
+            /** Format: int32 */
+            vlanId: number;
         };
     };
     responses: never;

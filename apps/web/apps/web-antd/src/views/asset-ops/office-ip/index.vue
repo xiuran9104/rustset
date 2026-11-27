@@ -17,8 +17,13 @@ import { message } from 'ant-design-vue';
 
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 
-import { getFlowInstance, getFlowInstancePage } from '#/api/asset-ops/flow';
+import {
+  completeFlowStep,
+  getFlowInstance,
+  getFlowInstancePage,
+} from '#/api/asset-ops/flow';
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
+import { updateIpAllocation } from '#/api/scan/vlan';
 import FlowActionModal from '../components/FlowActionModal.vue';
 import { useFlowTicket } from '../composables/useFlowTicket';
 import OfficeIpForm from './office-ip-form.vue';
@@ -39,10 +44,9 @@ const activeTab = ref('all');
 
 const applyVisible = ref(false);
 
-/* ---------- 流程操作（审批/配置/交付）：状态机见 composables/useFlowTicket ----------
- * 实例行不携带 stepKey：审批动作从待办取，assign/deliver 由 composable
- * 提交时动态解析 active manual 步骤（旧实现直接取 row.stepKey 会打到
- * /step/undefined/complete）。 */
+/* ---------- 流程操作（审批/交付）：状态机见 composables/useFlowTicket ----------
+ * 实例行不携带 stepKey：审批动作从待办取，deliver 由 composable 提交时
+ * 动态解析 active manual 步骤；「完成配置」是专用弹窗（见下方 assign）。 */
 const {
   actionLabel,
   actionPlaceholder,
@@ -58,14 +62,118 @@ const {
   getRowTitle: (row) => row.title ?? '',
   onChanged: () => gridApi.query(),
   manualActions: {
-    assign: {
-      label: '完成配置',
-      placeholder:
-        '分配的 IP 与配置说明（如 192.168.1.101 / 交换机端口 G1/0/12）',
-    },
     deliver: { label: '确认开通', placeholder: '开通确认说明' },
   },
 });
+
+/* ---------- 完成配置（0078）：预分配地址确认或改址 ----------
+ * allocate_ip 自动步骤把分配结果落在 result.output；改址先调
+ * ip-allocation/update（同网段校验 + 占用检查），再 complete 配置步骤。 */
+const assignStageCache = new Map<number, any>();
+
+async function loadAssignStageDetails(rows: any[]) {
+  const targets = rows
+    .filter((i) => i.currentStepName === STEP_ASSIGN && i.status === 'running')
+    .slice(0, 50);
+  await Promise.all(
+    targets.map(async (row) => {
+      try {
+        assignStageCache.set(row.id, await readAssignStage(row.id));
+        row.preallocatedIp =
+          assignStageCache.get(row.id)?.ip ?? '';
+      } catch {
+        /* 详情失败不影响列表 */
+      }
+    }),
+  );
+}
+
+async function readAssignStage(instanceId: number) {
+  const data = await getFlowInstance(instanceId);
+  const allocate = (data.steps ?? []).find(
+    (s: any) => s.stepKey === 'allocate_ip' && s.status === 'done',
+  );
+  const output = allocate?.result?.output ?? {};
+  const manual = (data.steps ?? []).find(
+    (s: any) => s.status === 'active' && s.type === 'manual',
+  );
+  return {
+    allocationId: output.allocationId ?? 0,
+    cidr: output.cidr ?? '',
+    gateway: output.gateway ?? '',
+    ip: output.ipAddress ?? '',
+    stepKey: manual?.stepKey ?? '',
+  };
+}
+
+const assign = reactive({
+  allocationId: 0,
+  cidr: '',
+  comment: '',
+  gateway: '',
+  instanceId: 0,
+  ip: '',
+  loading: false,
+  originalIp: '',
+  stepKey: '',
+  title: '',
+  visible: false,
+});
+
+async function openAssign(row: any) {
+  let detail = assignStageCache.get(row.id);
+  if (!detail?.stepKey) {
+    try {
+      detail = await readAssignStage(row.id);
+      assignStageCache.set(row.id, detail);
+    } catch {
+      message.error('详情加载失败');
+      return;
+    }
+  }
+  if (!detail.stepKey) {
+    message.error('未找到待办理的配置步骤');
+    return;
+  }
+  Object.assign(assign, {
+    allocationId: detail.allocationId ?? 0,
+    cidr: detail.cidr ?? '',
+    comment: '',
+    gateway: detail.gateway ?? '',
+    instanceId: row.id,
+    ip: detail.ip ?? '',
+    loading: false,
+    originalIp: detail.ip ?? '',
+    stepKey: detail.stepKey,
+    title: row.title ?? '',
+    visible: true,
+  });
+}
+
+async function submitAssign() {
+  const ip = assign.ip.trim();
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) {
+    message.error('分配 IP 格式无效');
+    return;
+  }
+  assign.loading = true;
+  try {
+    if (assign.allocationId && ip !== assign.originalIp) {
+      await updateIpAllocation(assign.allocationId, ip);
+    }
+    await completeFlowStep(assign.instanceId, assign.stepKey, {
+      comment: assign.comment.trim(),
+      result: { ipAddress: ip, portNote: assign.comment.trim() },
+    });
+    message.success('配置已完成');
+    assign.visible = false;
+    gridApi.query();
+  } catch (error: any) {
+    message.error(error?.message ?? '配置提交失败');
+  } finally {
+    assign.loading = false;
+  }
+}
 
 /** 行归一：待办行与实例行统一字段（payload 直出申报明细）。 */
 function todoRow(t: any) {
@@ -91,7 +199,8 @@ function todoRow(t: any) {
 
 async function load() {
   const [page] = await Promise.all([
-      getFlowInstancePage({ pageNo: 1, pageSize: 100 }),
+      // 后端按 definitionName 过滤（该页只展示办公网IP申报流程）
+      getFlowInstancePage({ pageNo: 1, pageSize: 100, definitionName: FLOW_NAME }),
       // 待办独立拉取（内部 catch，失败不阻塞列表）
       loadFlowTodos(),
     ]);
@@ -104,7 +213,10 @@ async function load() {
       networkZone: i.payload?.networkZone ?? '',
       deviceType: i.payload?.deviceType ?? '',
       hostname: i.payload?.hostname ?? '',
-    })).filter((i: any) => i.definitionName === FLOW_NAME);
+      preallocatedIp: '',
+    }));
+    // 待配置行回填预分配 IP（allocate_ip 自动步骤的输出）。
+    await loadAssignStageDetails(instances.value);
 }
 
 const tabs = computed(() => [
@@ -195,11 +307,12 @@ const [Grid, gridApi] = useVbenVxeGrid({
     columns: [
       { field: 'title', title: '申报', minWidth: 180 },
       { field: 'applicant', title: '申报人', width: 100, slots: { default: 'applicant' } },
-      { field: 'department', title: '部门', width: 110 },
-      { field: 'macAddress', title: '设备 MAC', width: 160, slots: { default: 'mac' } },
-      { field: 'requestedIp', title: '申请 IP', width: 110 },
+      { field: 'department', title: '部门', minWidth: 110 },
+      { field: 'macAddress', title: '设备 MAC', minWidth: 160, slots: { default: 'mac' } },
+      { field: 'requestedIp', title: '申请 IP', minWidth: 110 },
+      { field: 'preallocatedIp', title: '预分配 IP', minWidth: 120, slots: { default: 'preallocated' } },
       { field: 'networkZone', title: '接入区域', width: 90 },
-      { field: 'currentStepName', title: '当前步骤', width: 130, slots: { default: 'step' } },
+      { field: 'currentStepName', title: '当前步骤', minWidth: 130, slots: { default: 'step' } },
       { field: 'status', title: '状态', width: 85, slots: { default: 'status' } },
       { field: 'start_time', title: '发起时间', width: 165, slots: { default: 'startTime' } },
       {
@@ -258,12 +371,11 @@ onActivated(() => gridApi.query());
 
 <template>
   <Page auto-content-height>
-    <div style="padding: 16px">
-      <a-page-header
-        title="办公网 IP 申报"
-        sub-title="终端入网登记 · 审批 → 配置（分配IP）→ 交付（开通确认）"
-        style="margin-bottom: 12px; padding: 0"
-      />
+    <a-page-header
+      title="办公网 IP 申报"
+      sub-title="终端入网登记 · 审批 → 配置（分配IP）→ 交付（开通确认）"
+      style="padding: 0; margin-bottom: 8px"
+    />
       <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
         <a-tab-pane v-for="tab in tabs" :key="tab.key">
           <template #tab>
@@ -302,6 +414,12 @@ onActivated(() => gridApi.query());
             {{ row.macAddress || '-' }}
           </a-typography-text>
         </template>
+        <template #preallocated="{ row }">
+          <span v-if="row.preallocatedIp" style="font-family: monospace">
+            {{ row.preallocatedIp }}
+          </span>
+          <span v-else>-</span>
+        </template>
         <template #step="{ row }">
           <a-tag v-if="row.currentStepName" color="processing">
             {{ row.currentStepName }}
@@ -331,7 +449,7 @@ onActivated(() => gridApi.query());
               v-else-if="activeTab === 'assign'"
               size="small"
               type="primary"
-              @click="openFlowAction(row, 'assign')"
+              @click="openAssign(row)"
             >
               完成配置
             </a-button>
@@ -357,7 +475,7 @@ onActivated(() => gridApi.query());
         <OfficeIpForm @submitted="applyVisible = false; gridApi.query()" />
       </a-modal>
 
-      <!-- 操作弹窗（审批 / 配置 / 交付） -->
+      <!-- 操作弹窗（审批 / 交付） -->
       <FlowActionModal
         v-model:comment="flowAction.comment"
         v-model:open="flowAction.visible"
@@ -366,6 +484,36 @@ onActivated(() => gridApi.query());
         :title="`${actionLabel(flowAction.mode)}：${flowAction.title}`"
         @ok="submitFlowAction"
       />
+
+      <!-- 完成配置弹窗：预分配地址确认 / 改址（同网段校验在后端） -->
+      <a-modal
+        v-model:open="assign.visible"
+        :confirm-loading="assign.loading"
+        :title="`完成配置：${assign.title}`"
+        width="560px"
+        @ok="submitAssign"
+      >
+        <a-form layout="vertical">
+          <a-form-item
+            label="分配 IP"
+            required
+            :extra="
+              assign.cidr
+                ? `系统预分配（网段 ${assign.cidr}${assign.gateway ? `，网关 ${assign.gateway} 已保留` : ''}）；可改为同网段其他空闲地址`
+                : '系统预分配地址，可改为同网段其他空闲地址'
+            "
+          >
+            <a-input v-model:value="assign.ip" placeholder="192.168.1.101" />
+          </a-form-item>
+          <a-form-item label="端口/配置说明">
+            <a-textarea
+              v-model:value="assign.comment"
+              :rows="2"
+              placeholder="如交换机端口 G1/0/12"
+            />
+          </a-form-item>
+        </a-form>
+      </a-modal>
 
       <!-- 详情：步骤条 + 申报字段 + 处理时间线 -->
       <a-modal
@@ -451,6 +599,5 @@ onActivated(() => gridApi.query());
           </a-timeline>
         </template>
       </a-modal>
-    </div>
   </Page>
 </template>

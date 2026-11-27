@@ -1,5 +1,7 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 
+import type { AssetOpsFlowApi } from '#/api/asset-ops/flow';
+
 /** 步骤类型元数据（编辑器与列表共用） */
 export const STEP_TYPES = [
   { value: 'llm', label: 'AI 处理' },
@@ -8,6 +10,7 @@ export const STEP_TYPES = [
   { value: 'approval', label: '审批' },
   { value: 'manual', label: '人工执行' },
   { value: 'auto', label: '自动动作' },
+  { value: 'http', label: 'HTTP 请求' },
   { value: 'notification', label: '通知' },
   { value: 'ticket_wait', label: '等待工单' },
 ] as const;
@@ -23,6 +26,7 @@ export const AUTO_ACTIONS = [
   { value: 'ticket_provision', label: '工单供应（Tofu）' },
   { value: 'ticket_deliver', label: '工单交付' },
   { value: 'check_risk_port', label: '高危端口检查' },
+  { value: 'allocate_terminal_ip', label: '终端IP按部门VLAN分配' },
   { value: 'register_terminal', label: '终端入账' },
   { value: 'update_terminal', label: '终端变更' },
 ] as const;
@@ -40,6 +44,48 @@ export const CONDITION_OPS = [
 
 export function stepTypeLabel(type: string): string {
   return STEP_TYPES.find((t) => t.value === type)?.label ?? type;
+}
+
+/** 节点类型配色（画布节点边框与列表徽标共用） */
+export const TYPE_COLORS: Record<string, string> = {
+  agent: '#ff1493',
+  approval: '#fa8c16',
+  auto: '#1677ff',
+  http: '#13c2c2',
+  knowledge: '#20b2aa',
+  llm: '#6a5acd',
+  manual: '#52c41a',
+  notification: '#8c8c8c',
+  ticket_wait: '#722ed1',
+};
+
+/** HTTP 请求节点参数（与后端 http_request 动作 params 形状一致，供 actions 复用） */
+export interface HttpRequestParams {
+  body?: string;
+  headers?: Record<string, unknown>;
+  method?: string;
+  /** 预期成功状态码；缺省按 2xx 语义 */
+  successStatus?: number | number[];
+  timeoutSeconds?: number;
+  url?: string;
+}
+
+/** 出口草稿（nextText JSON 数组元素） */
+export interface FlowEdgeDraft {
+  /** 目标步骤 key */
+  to: string;
+  /** 条件说明（仅展示用） */
+  when?: string;
+}
+
+/** 画布编辑器节点草稿 = FlowStep + 编辑器扩展字段 */
+export interface FlowNodeDraft extends AssetOpsFlowApi.FlowStep {
+  condField: string;
+  condOp: string;
+  condValue: string;
+  /** 出口 JSON 文本（[{ to, when? }]），空串表示线性出口 */
+  nextText: string;
+  [key: string]: unknown;
 }
 
 /** 表格列 */

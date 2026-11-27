@@ -13,12 +13,13 @@ use sqlx::Row;
 
 /// 已知动作名（校验用）。
 pub(crate) fn is_known_action(action: &str) -> Option<&'static str> {
-    const ACTIONS: [&str; 12] = [
+    const ACTIONS: [&str; 13] = [
         "firewall_push",
         "trigger_scan",
         "create_ticket",
         "set_context",
         "check_risk_port",
+        "allocate_terminal_ip",
         "register_terminal",
         "update_terminal",
         "ticket_approve",
@@ -140,6 +141,9 @@ async fn execute_step_inner(
         "create_ticket" => create_ticket(pool, tenant, instance_id, &payload, &params).await,
         "set_context" => set_context(&mut context, &payload, &params),
         "check_risk_port" => check_risk_port(pool, &mut context, &params).await,
+        "allocate_terminal_ip" => {
+            allocate_terminal_ip(pool, tenant, instance_id, &mut context, &payload).await
+        }
         "register_terminal" => register_terminal(pool, tenant, instance_id, &payload).await,
         "update_terminal" => update_terminal(pool, tenant, &params).await,
         "ticket_approve" => ticket_approve(state, tenant, instance_id, &params).await,
@@ -171,8 +175,10 @@ async fn execute_step_inner(
                 super::engine::advance(state, tenant, instance_id).await;
                 return Ok(());
             }
-            // set_context / check_risk_port 需要把更新后的 context 写回实例。
-            if action == "set_context" || action == "check_risk_port" {
+            // set_context / check_risk_port / allocate_terminal_ip 需要把更新
+            // 后的 context 写回实例。
+            if matches!(action.as_str(), "set_context" | "check_risk_port" | "allocate_terminal_ip")
+            {
                 sqlx::query(
                     "UPDATE infra_flow_instance SET context=$3, update_time=now()
                      WHERE id=$1 AND tenant_id=$2",
@@ -422,6 +428,43 @@ async fn create_ticket(
             if let Some(name) = payload.get("applicantName") {
                 if !name.is_null() {
                     object.insert("applicantName".to_string(), name.clone());
+                }
+            }
+        }
+        // 归属用户（0081 部门绑定链路）：payload.applicantName 或发起人用户名
+        // 租户优先解析用户 id，交付后台账可按使用人链到部门。
+        if !object.contains_key("customerUserId") {
+            let username = match payload
+                .get("applicantName")
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+            {
+                Some(name) => Some(name),
+                None => {
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT starter FROM infra_flow_instance WHERE id=$1 AND tenant_id=$2",
+                    )
+                    .bind(instance_id)
+                    .bind(tenant.id())
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| e.to_string())?
+                }
+            };
+            if let Some(username) = username {
+                let user_id: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM system_users
+                     WHERE username=$1 AND deleted=0
+                     ORDER BY (tenant_id=$2) DESC, id LIMIT 1",
+                )
+                .bind(&username)
+                .bind(tenant.id())
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+                if let Some(user_id) = user_id {
+                    object.insert("customerUserId".to_string(), json!(user_id));
                 }
             }
         }
@@ -1036,9 +1079,25 @@ mod tests {
     }
 }
 
-// ==================== 终端入账（办公网IP申报闭环） ====================
+// ==================== 终端 IP 分配 + 终端入账（办公网IP申报闭环） ====================
 
-/// 从文本中提取第一个 IPv4（分配 IP 记录在 assign_ip 步骤备注里）。
+/// 终端 IP 按部门 VLAN 自动分配（0078）：审批通过后预分配，结果写
+/// context.ip_allocation 供配置步回显与通知插值。分配内核见 vlan.rs。
+async fn allocate_terminal_ip(
+    pool: &DbPool,
+    tenant: &TenantContext,
+    instance_id: i64,
+    context: &mut Value,
+    payload: &Value,
+) -> Result<Value, String> {
+    let result = crate::vlan::allocate_for_instance(pool, tenant, instance_id, payload).await?;
+    if let Some(object) = context.as_object_mut() {
+        object.insert("ip_allocation".to_string(), result.clone());
+    }
+    Ok(result)
+}
+
+/// 从文本中提取第一个 IPv4（旧实例分配 IP 记录在 assign_ip 步骤备注里）。
 fn extract_ipv4(text: &str) -> Option<String> {
     let re = regex::Regex::new(r"(\d{1,3}\.){3}\d{1,3}").ok()?;
     re.find(text).map(|m| m.as_str().to_string())
@@ -1046,8 +1105,9 @@ fn extract_ipv4(text: &str) -> Option<String> {
 
 /// 终端入账：办公网IP申报交付确认后把终端（MAC/人员/分配IP）写入
 /// infra_terminal 台账（资产中心-终端设备）。幂等：同租户同 MAC 覆盖
-/// 更新（应用层 upsert，避免方言分支）。分配 IP 从 assign_ip 步骤的
-/// 备注/结果提取；payload.requestedIp 兜底。
+/// 更新（应用层 upsert，避免方言分支）。分配 IP：0078 预留行优先
+/// （allocate_terminal_ip 已分配），旧实例回退 assign_ip 步骤备注正则
+/// 提取，再兜底 payload.requestedIp。预留行同步转 active 并回填 terminal_id。
 async fn register_terminal(
     pool: &DbPool,
     tenant: &TenantContext,
@@ -1065,21 +1125,55 @@ async fn register_terminal(
     if mac.is_empty() {
         return Err("register_terminal：payload 缺少 macAddress".to_string());
     }
-    // 分配 IP：优先 assign_ip 步骤备注（人工填写），requestedIp 兜底。
-    let assigned: Option<String> = sqlx::query_scalar(
-        "SELECT comment FROM infra_flow_step
-         WHERE instance_id=$1 AND tenant_id=$2 AND step_key='assign_ip' AND comment IS NOT NULL",
+    // 部门绑定（0081）：payload.deptId（normalize_applicant 写入，可信）；
+    // 缺失时回退发起人用户名解析（API 直调旧路径）。
+    let dept_id: Option<i64> = match payload.get("deptId").and_then(Value::as_i64) {
+        Some(id) if id > 0 => Some(id),
+        _ => {
+            let starter: Option<String> = sqlx::query_scalar(
+                "SELECT starter FROM infra_flow_instance WHERE id=$1 AND tenant_id=$2",
+            )
+            .bind(instance_id)
+            .bind(tenant.id())
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            match starter {
+                Some(name) if !name.is_empty() => {
+                    crate::dept::resolve_user_dept_id(pool, &name, tenant.id()).await
+                }
+                _ => None,
+            }
+        }
+    };
+    // 分配 IP：预留行 → assign_ip 备注 → requestedIp。
+    let reserved: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id, ip_address FROM infra_ip_allocation
+         WHERE tenant_id=$1 AND flow_instance_id=$2 AND status='reserved' AND deleted=0
+         ORDER BY id DESC LIMIT 1",
     )
-    .bind(instance_id)
     .bind(tenant.id())
+    .bind(instance_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| e.to_string())?
-    .and_then(|comment: String| extract_ipv4(&comment))
-    .or_else(|| {
-        let requested = field("requestedIp");
-        (!requested.is_empty()).then_some(requested)
-    });
+    .map_err(|e| e.to_string())?;
+    let assigned: Option<String> = match &reserved {
+        Some((_, ip)) => Some(ip.clone()),
+        None => sqlx::query_scalar(
+            "SELECT comment FROM infra_flow_step
+             WHERE instance_id=$1 AND tenant_id=$2 AND step_key='assign_ip' AND comment IS NOT NULL",
+        )
+        .bind(instance_id)
+        .bind(tenant.id())
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .and_then(|comment: String| extract_ipv4(&comment))
+        .or_else(|| {
+            let requested = field("requestedIp");
+            (!requested.is_empty()).then_some(requested)
+        }),
+    };
 
     let existing: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM infra_terminal WHERE tenant_id=$1 AND mac_address=$2 AND deleted=0",
@@ -1091,12 +1185,12 @@ async fn register_terminal(
     .map_err(|e| e.to_string())?;
 
     let status_active = "active";
-    if let Some(id) = existing {
+    let terminal_id = if let Some(id) = existing {
         sqlx::query(
             "UPDATE infra_terminal
              SET hostname=$3, device_type=$4, ip_address=$5, network_zone=$6,
                  access_period=$7, applicant_name=$8, department=$9, employee_id=$10,
-                 phone=$11, reason=$12, flow_instance_id=$13, status=$14,
+                 phone=$11, reason=$12, flow_instance_id=$13, status=$14, dept_id=$15,
                  updater='flow', update_time=now()
              WHERE id=$1 AND tenant_id=$2",
         )
@@ -1114,17 +1208,18 @@ async fn register_terminal(
         .bind(field("reason"))
         .bind(instance_id)
         .bind(status_active)
+        .bind(dept_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
-        Ok(json!({ "terminalId": id, "macAddress": mac, "ipAddress": assigned, "mode": "updated" }))
+        id
     } else {
-        let id: i64 = sqlx::query_scalar(
+        sqlx::query_scalar(
             "INSERT INTO infra_terminal
                  (mac_address, hostname, device_type, ip_address, network_zone,
                   access_period, applicant_name, department, employee_id, phone,
-                  reason, flow_instance_id, status, creator, tenant_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'flow',$14) RETURNING id",
+                  reason, flow_instance_id, status, dept_id, creator, tenant_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'flow',$15) RETURNING id",
         )
         .bind(&mac)
         .bind(field("hostname"))
@@ -1139,19 +1234,37 @@ async fn register_terminal(
         .bind(field("reason"))
         .bind(instance_id)
         .bind(status_active)
+        .bind(dept_id)
         .bind(tenant.id())
         .fetch_one(pool)
         .await
+        .map_err(|e| e.to_string())?
+    };
+
+    // 预留 → 在用，并回填 terminal_id（地址从此归属于这台终端）。
+    if let Some((allocation_id, _)) = reserved {
+        sqlx::query(
+            "UPDATE infra_ip_allocation
+             SET status='active', terminal_id=$3, updater='flow', update_time=now()
+             WHERE id=$1 AND tenant_id=$2 AND status='reserved'",
+        )
+        .bind(allocation_id)
+        .bind(tenant.id())
+        .bind(terminal_id)
+        .execute(pool)
+        .await
         .map_err(|e| e.to_string())?;
-        Ok(json!({ "terminalId": id, "macAddress": mac, "ipAddress": assigned, "mode": "created" }))
     }
+
+    Ok(json!({ "terminalId": terminal_id, "macAddress": mac, "ipAddress": assigned, "mode": if existing.is_some() { "updated" } else { "created" } }))
 }
 
-// ==================== 终端变更（台账只读，变更走申请） ====================
+// ==================== 终端变更（台账直改限低风险字段，变更走申请） ====================
 
 /// 终端变更：按 params.macAddress 定位台账行（参数已插值），operation =
-/// retire → status=retired；update → 非空字段覆盖（使用人/部门/IP/期限）。
-/// 台账无删除/直改入口，一切变更经「终端变更申请流程」审批后到达这里。
+/// retire → status=retired 并释放地址；update → 非空字段覆盖（使用人/部门/
+/// IP/期限），换址时同步换地址池占用。低风险字段另有台账直改入口（0073），
+/// 但换 IP / 退役等高风险变更必须经「终端变更申请流程」审批后到达这里。
 async fn update_terminal(
     pool: &DbPool,
     tenant: &TenantContext,
@@ -1186,6 +1299,8 @@ async fn update_terminal(
     };
 
     if operation == "retire" {
+        // 地址回池：在用/预留一并释放，地址可复用。
+        crate::vlan::release_for_terminal(pool, tenant.id(), &mac, id).await;
         sqlx::query(
             "UPDATE infra_terminal SET status='retired', updater='flow', update_time=now()
              WHERE id=$1 AND tenant_id=$2",
@@ -1215,6 +1330,7 @@ async fn update_terminal(
     .map_err(|e| e.to_string())?;
     // 覆盖值与保留值统一为字符串：Value 直接 bind 到 varchar 列会带
     // JSON 引号/Null 编码落库（E2E 抓获），此处显式 as_str 转换。
+    // current 是 to_jsonb(t) 的行，键为 snake_case（ applicant_name 等）。
     let pick = |json_field: &str, new_value: &str| -> String {
         if !new_value.is_empty() && !unresolved(new_value) {
             new_value.to_string()
@@ -1226,14 +1342,60 @@ async fn update_terminal(
                 .to_string()
         }
     };
-    let applicant = pick("applicantName", &new_applicant);
+    let applicant = pick("applicant_name", &new_applicant);
     let department = pick("department", &new_department);
-    let ip = pick("ipAddress", &new_ip);
-    let period = pick("accessPeriod", &new_period);
+    let ip = pick("ip_address", &new_ip);
+    let period = pick("access_period", &new_period);
+    // 部门定位（0082）：newDeptId 优先——部门树选择传 id（id 即绝对部门，
+    // 同租户内不同公司存在同名部门是正常业务），名字由 id 反查；未带 id
+    // 时按名解析兜底（唯一命中才换，重名/未命中保留原值，API 直调路径）。
+    let current_department = current
+        .get("department")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let new_dept_id = params
+        .get("newDeptId")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0);
+    let (dept_id, department) = if let Some(new_id) = new_dept_id {
+        let name = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT name FROM system_dept WHERE id=$1 AND tenant_id IN ($2, 0) AND deleted=0",
+        )
+        .bind(new_id)
+        .bind(tenant.id())
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+        match name {
+            Some(name) => (Some(new_id), name),
+            None => return Err(format!("目标部门不存在：{new_id}")),
+        }
+    } else if department != current_department {
+        (
+            crate::dept::resolve_dept_id_by_name(pool, tenant.id(), &department)
+                .await
+                .or_else(|| current.get("dept_id").and_then(Value::as_i64)),
+            department,
+        )
+    } else {
+        (
+            current.get("dept_id").and_then(Value::as_i64),
+            department,
+        )
+    };
+    // 换址：先换池（校验失败/占用直接 Err，台账保持原值），再改台账。
+    // 新地址不在任何 VLAN 网段时仅台账直存（旧地址仍让出回池）。
+    if !new_ip.is_empty()
+        && !unresolved(&new_ip)
+        && new_ip != current.get("ip_address").and_then(Value::as_str).unwrap_or_default()
+    {
+        crate::vlan::reassign_terminal_ip(pool, tenant.id(), &mac, id, &new_ip).await?;
+    }
     sqlx::query(
         "UPDATE infra_terminal
          SET applicant_name=$3, department=$4, ip_address=$5, access_period=$6,
-             status='active', updater='flow', update_time=now()
+             dept_id=$7, status='active', updater='flow', update_time=now()
          WHERE id=$1 AND tenant_id=$2",
     )
     .bind(id)
@@ -1242,6 +1404,7 @@ async fn update_terminal(
     .bind(&department)
     .bind(&ip)
     .bind(&period)
+    .bind(dept_id)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;

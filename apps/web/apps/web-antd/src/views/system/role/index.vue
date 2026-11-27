@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type { SystemDeptApi } from '#/api/system/dept';
 import type { SystemRoleApi } from '#/api/system/role';
 
 import { ref } from 'vue';
@@ -7,7 +8,7 @@ import { ref } from 'vue';
 import { confirm, DocAlert, Page, useVbenModal } from '@vben/common-ui';
 import { downloadFileFromBlobPart, isEmpty } from '@vben/utils';
 
-import { message } from 'ant-design-vue';
+import { Card, message } from 'ant-design-vue';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import {
@@ -17,16 +18,28 @@ import {
   getRolePage,
 } from '#/api/system/role';
 import { $t } from '#/locales';
+import { DeptTreeSelect } from '#/views/system/dept/components';
 
 import { useGridColumns, useGridFormSchema } from './data';
 import AssignDataPermissionForm from './modules/assign-data-permission-form.vue';
 import AssignMenuForm from './modules/assign-menu-form.vue';
 import Form from './modules/form.vue';
+import ImportForm from './modules/import-form.vue';
 
 const [FormModal, formModalApi] = useVbenModal({
   connectedComponent: Form,
   destroyOnClose: true,
 });
+
+const [ImportModal, importModalApi] = useVbenModal({
+  connectedComponent: ImportForm,
+  destroyOnClose: true,
+});
+
+/** 导入角色 */
+function handleImport() {
+  importModalApi.open();
+}
 
 const [AssignDataPermissionFormModel, assignDataPermissionFormApi] =
   useVbenModal({
@@ -44,10 +57,17 @@ function handleRefresh() {
   gridApi.query();
 }
 
+/** 选择部门（左侧树）：按挂载部门子树过滤角色 */
+const searchDeptId = ref<number | undefined>(undefined);
+async function handleDeptSelect(dept?: SystemDeptApi.Dept) {
+  searchDeptId.value = dept?.id;
+  handleRefresh();
+}
+
 /** 导出表格 */
 async function handleExport() {
   const data = await exportRole(await gridApi.formApi.getValues());
-  downloadFileFromBlobPart({ fileName: '角色.xls', source: data });
+  downloadFileFromBlobPart({ fileName: '角色.xlsx', source: data });
 }
 
 /** 创建角色 */
@@ -126,6 +146,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
             pageNo: page.currentPage,
             pageSize: page.pageSize,
             ...formValues,
+            deptId: searchDeptId.value,
           });
         },
       },
@@ -157,9 +178,18 @@ const [Grid, gridApi] = useVbenVxeGrid({
     </template>
 
     <FormModal @success="handleRefresh" />
+    <ImportModal @success="handleRefresh" />
     <AssignDataPermissionFormModel @success="handleRefresh" />
     <AssignMenuFormModel @success="handleRefresh" />
-    <Grid table-title="角色列表">
+
+    <div class="flex h-full w-full">
+      <!-- 左侧部门树：按挂载部门过滤 -->
+      <Card class="mr-4 h-full w-1/6">
+        <DeptTreeSelect @select="handleDeptSelect" />
+      </Card>
+      <!-- 右侧角色列表 -->
+      <div class="w-5/6">
+        <Grid table-title="角色列表">
       <template #toolbar-tools>
         <TableAction
           :actions="[
@@ -176,6 +206,13 @@ const [Grid, gridApi] = useVbenVxeGrid({
               icon: ACTION_ICON.DOWNLOAD,
               auth: ['system:role:export'],
               onClick: handleExport,
+            },
+            {
+              label: 'Excel 导入',
+              type: 'primary',
+              icon: ACTION_ICON.UPLOAD,
+              auth: ['system:role:import'],
+              onClick: handleImport,
             },
             {
               label: $t('ui.actionTitle.deleteBatch'),
@@ -227,6 +264,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
           ]"
         />
       </template>
-    </Grid>
+        </Grid>
+      </div>
+    </div>
   </Page>
 </template>
