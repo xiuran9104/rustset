@@ -14,18 +14,17 @@ import { downloadFileFromBlobPart, handleTree } from '@vben/utils';
 import { Card, message } from 'ant-design-vue';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
-import { startFlowInstance } from '#/api/asset-ops/flow';
 import {
   exportTerminal,
   importTerminal,
   importTerminalTemplate,
 } from '#/api/scan/terminal';
 import { getDeptList } from '#/api/system/dept';
+import { router } from '#/router';
 import { requestClient } from '#/api/request';
 import { DeptTreeSelect } from '#/views/system/dept/components';
 import ExcelImportModal from '../components/ExcelImportModal.vue';
 import { useDeptTreeFilter } from '../composables/useDeptTreeFilter';
-import { resolveFlowDefinitionByName } from '../composables/useFlowTicket';
 
 interface Terminal {
   accessPeriod?: string;
@@ -154,7 +153,15 @@ onActivated(() => {
   gridApi.query();
 });
 
-/* ---------- 部门树（变更/编辑表单的部门选择：id 即绝对部门，0082） ---------- */
+/* ---------- 工单（和云资源一致）：跳资源工单页预填变更工单 ---------- */
+function openTicket(record: any) {
+  router.push({
+    path: '/ops-center/office-ip',
+    query: { mac: record.macAddress, source: 'terminal-change' },
+  });
+}
+
+/* ---------- 部门树（编辑表单的部门选择：id 即绝对部门，0082） ---------- */
 const deptTree = ref<any[]>([]);
 async function loadDeptTree() {
   try {
@@ -164,70 +171,6 @@ async function loadDeptTree() {
   }
 }
 loadDeptTree();
-
-/* ---------- 申请变更（台账只读，退役/信息变更走「终端变更申请流程」） ---------- */
-const changeVisible = ref(false);
-const changeSubmitting = ref(false);
-const changeTarget = ref<any>(null);
-const changeForm = reactive({
-  newAccessPeriod: '',
-  newApplicantName: '',
-  newDeptId: undefined as number | undefined,
-  newIpAddress: '',
-  operation: 'retire' as 'retire' | 'update',
-  reason: '',
-  supervisorUsername: '',
-});
-
-function openChange(record: any) {
-  changeTarget.value = record;
-  Object.assign(changeForm, {
-    operation: 'retire',
-    newApplicantName: '',
-    newDeptId: undefined,
-    newIpAddress: '',
-    newAccessPeriod: '',
-    supervisorUsername: '',
-    reason: '',
-  });
-  changeVisible.value = true;
-}
-
-async function submitChange() {
-  const record = changeTarget.value;
-  if (!record) return;
-  if (!changeForm.supervisorUsername.trim()) {
-    message.error('部门主管账号为必填项（动态审批人）');
-    return;
-  }
-  const definitionId = await resolveFlowDefinitionByName('终端变更申请流程');
-  if (!definitionId) return;
-  changeSubmitting.value = true;
-  try {
-    await startFlowInstance({
-      definitionId,
-      title: `终端变更 ${record.macAddress}`,
-      payload: {
-        supervisorUsername: changeForm.supervisorUsername.trim(),
-        macAddress: record.macAddress,
-        operation: changeForm.operation,
-        newApplicantName: changeForm.newApplicantName.trim(),
-        // 部门按 id 定位（不同公司同名部门是不同节点）；未选时键被
-        // 序列化丢弃，后端保留原部门，名字由 id 反查。
-        newDeptId: changeForm.newDeptId,
-        newIpAddress: changeForm.newIpAddress.trim(),
-        newAccessPeriod: changeForm.newAccessPeriod.trim(),
-        reason: changeForm.reason.trim(),
-      },
-    });
-    message.success('变更申请已提交，等待部门主管审批');
-    changeVisible.value = false;
-  } catch (error: any) {
-    message.error(error?.message ?? '提交失败');
-  } finally {
-    changeSubmitting.value = false;
-  }
-}
 
 /* ---------- 编辑（低风险字段直改）/ 删除（误入账清理） ---------- */
 const editVisible = ref(false);
@@ -394,7 +337,7 @@ async function handleDelete(record: any) {
               icon: ACTION_ICON.VIEW,
               auth: ['infra:flow-instance:start'],
               disabled: row.status !== 'active',
-              onClick: openChange.bind(null, row),
+              onClick: openTicket.bind(null, row),
             },
             {
               label: '编辑',
@@ -430,72 +373,6 @@ async function handleDelete(record: any) {
       template-name="终端设备导入模板.xlsx"
       @success="gridApi.query()"
     />
-
-    <!-- 申请变更（退役 / 信息更新，走终端变更申请流程） -->
-    <a-modal
-      v-model:open="changeVisible"
-      title="终端变更申请"
-      :confirm-loading="changeSubmitting"
-      width="640px"
-      @ok="submitChange"
-    >
-      <div class="mb-3 text-xs text-gray-400">
-        目标终端：{{ changeTarget?.macAddress }}（{{ changeTarget?.hostname || '-' }}，
-        当前使用人 {{ changeTarget?.applicantName || '-' }}）；申请人为当前登录人（部门自动带出），提交后由部门主管审批，通过后自动更新台账。
-      </div>
-      <a-form layout="vertical">
-        <a-row :gutter="16">
-          <a-col :span="8">
-            <a-form-item label="变更类型" required>
-              <a-select v-model:value="changeForm.operation">
-                <a-select-option value="retire">退役（停用）</a-select-option>
-                <a-select-option value="update">信息更新（换人/换IP等）</a-select-option>
-              </a-select>
-            </a-form-item>
-          </a-col>
-          <a-col :span="8">
-            <a-form-item label="部门主管账号" required>
-              <a-input v-model:value="changeForm.supervisorUsername" />
-            </a-form-item>
-          </a-col>
-          <template v-if="changeForm.operation === 'update'">
-            <a-col :span="8">
-              <a-form-item label="新使用人">
-                <a-input v-model:value="changeForm.newApplicantName" placeholder="留空不变" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="8">
-              <a-form-item label="新部门" extra="树中选中即绝对部门（同名部门在不同公司下是不同节点）">
-                <a-tree-select
-                  v-model:value="changeForm.newDeptId"
-                  :tree-data="deptTree"
-                  :field-names="{ children: 'children', label: 'name', value: 'id' }"
-                  allow-clear
-                  placeholder="留空不变"
-                  tree-default-expand-all
-                  tree-line
-                />
-              </a-form-item>
-            </a-col>
-            <a-col :span="8">
-              <a-form-item label="新 IP">
-                <a-input v-model:value="changeForm.newIpAddress" placeholder="留空不变" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="8">
-              <a-form-item label="新使用期限">
-                <a-input v-model:value="changeForm.newAccessPeriod" placeholder="留空不变" />
-              </a-form-item>
-            </a-col>
-          </template>
-          <a-col :span="24">
-            <a-form-item label="变更原因">
-              <a-textarea v-model:value="changeForm.reason" :rows="2" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-      </a-form>
-    </a-modal>
 
     <!-- 编辑（低风险字段直改；MAC 只读） -->
     <a-modal v-model:open="editVisible" title="编辑终端信息" @ok="submitEdit">
@@ -562,5 +439,6 @@ async function handleDelete(record: any) {
         </a-row>
       </a-form>
     </a-modal>
+
   </Page>
 </template>

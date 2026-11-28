@@ -1270,6 +1270,18 @@ async fn update_terminal(
     tenant: &TenantContext,
     params: &Value,
 ) -> Result<Value, String> {
+    apply_terminal_change(pool, tenant, params).await
+}
+
+/// 终端台账变更执行内核：流程动作（update_terminal）与资源工单审批副作用
+/// （resource_type=terminal 的变更工单审批通过后）共用。params 键：
+/// macAddress / operation(update|retire) / newApplicantName / newDeptId /
+/// newIpAddress / newAccessPeriod / newDepartment。
+pub(crate) async fn apply_terminal_change(
+    pool: &DbPool,
+    tenant: &TenantContext,
+    params: &Value,
+) -> Result<Value, String> {
     let field = |key: &str| {
         params
             .get(key)

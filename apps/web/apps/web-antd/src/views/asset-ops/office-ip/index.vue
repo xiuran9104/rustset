@@ -10,8 +10,10 @@
  * （配置-分配IP / 交付-开通确认，步骤名与 0066 种子定义固定对应）。
  */
 import { computed, onActivated, onMounted, reactive, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
+import { handleTree } from '@vben/utils';
 
 import { message } from 'ant-design-vue';
 
@@ -21,14 +23,19 @@ import {
   completeFlowStep,
   getFlowInstance,
   getFlowInstancePage,
+  startFlowInstance,
 } from '#/api/asset-ops/flow';
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { updateIpAllocation } from '#/api/scan/vlan';
+import { getDeptList } from '#/api/system/dept';
+import { requestClient } from '#/api/request';
 import FlowActionModal from '../components/FlowActionModal.vue';
-import { useFlowTicket } from '../composables/useFlowTicket';
+import { resolveFlowDefinitionByName, useFlowTicket } from '../composables/useFlowTicket';
 import OfficeIpForm from './office-ip-form.vue';
 
 const FLOW_NAME = '办公网IP申报流程';
+// 终端变更申请流程：终端页「工单」跳转过来在此页发起与跟踪（同页签）
+const CHANGE_FLOW_NAME = '终端变更申请流程';
 const STEP_ASSIGN = '配置-分配IP';
 const STEP_DELIVER = '交付-开通确认';
 
@@ -57,7 +64,9 @@ const {
   submitFlowAction,
 } = useFlowTicket<any>({
   filterTodo: (t) =>
-    t.type === 'approval' && String(t.title ?? '').includes('办公网IP申报'),
+    t.type === 'approval' &&
+    (String(t.title ?? '').includes('办公网IP申报') ||
+      String(t.title ?? '').includes('终端变更')),
   getInstanceId: (row) => row.id,
   getRowTitle: (row) => row.title ?? '',
   onChanged: () => gridApi.query(),
@@ -198,18 +207,22 @@ function todoRow(t: any) {
 }
 
 async function load() {
-  const [page] = await Promise.all([
-      // 后端按 definitionName 过滤（该页只展示办公网IP申报流程）
+  const [page, changePage] = await Promise.all([
+      // 办公网IP申报 + 终端变更申请（终端页「工单」跳来的变更单）两类实例
       getFlowInstancePage({ pageNo: 1, pageSize: 100, definitionName: FLOW_NAME }),
+      getFlowInstancePage({ pageNo: 1, pageSize: 100, definitionName: CHANGE_FLOW_NAME }),
       // 待办独立拉取（内部 catch，失败不阻塞列表）
       loadFlowTodos(),
     ]);
-    instances.value = (page?.list ?? []).map((i: any) => ({
+    instances.value = [
+      ...(page?.list ?? []),
+      ...(changePage?.list ?? []),
+    ].map((i: any) => ({
       ...i,
       applicant: i.payload?.applicantName ?? i.starter,
       department: i.payload?.department ?? '',
       macAddress: i.payload?.macAddress ?? '',
-      requestedIp: i.payload?.requestedIp || '自动分配',
+      requestedIp: i.payload?.newIpAddress || i.payload?.requestedIp || '-',
       networkZone: i.payload?.networkZone ?? '',
       deviceType: i.payload?.deviceType ?? '',
       hostname: i.payload?.hostname ?? '',
@@ -222,6 +235,13 @@ async function load() {
 const tabs = computed(() => [
   { count: instances.value.length, key: 'all', label: '全部申报' },
   { count: todos.value.length, key: 'approval', label: '待我审批' },
+  {
+    count: instances.value.filter(
+      (i) => i.definitionName === CHANGE_FLOW_NAME,
+    ).length,
+    key: 'terminal',
+    label: '终端变更',
+  },
   {
     count: instances.value.filter((i) => i.currentStepName === STEP_ASSIGN)
       .length,
@@ -245,6 +265,11 @@ const tabRows = computed(() => {
   switch (activeTab.value) {
     case 'approval': {
       return todos.value.map(todoRow);
+    }
+    case 'terminal': {
+      return instances.value.filter(
+        (i) => i.definitionName === CHANGE_FLOW_NAME,
+      );
     }
     case 'assign': {
       return instances.value.filter(
@@ -365,8 +390,87 @@ const stepIndex = computed(() => {
   }
 });
 
-onMounted(() => gridApi.query());
+onMounted(async () => {
+  await load();
+  await handleRoutePrefill();
+});
 onActivated(() => gridApi.query());
+
+/* ---------- 终端变更（终端页「工单」跳转过来）：预填目标终端，提交走
+ * 终端变更申请流程；提交后在本页「终端变更」页签跟踪审批进度 ---------- */
+const route = useRoute();
+const router = useRouter();
+const changeVisible = ref(false);
+const changeSubmitting = ref(false);
+const changeTarget = ref<any>(null);
+const changeForm = reactive({
+  operation: 'update' as 'retire' | 'update',
+  newApplicantName: '',
+  newDeptId: undefined as number | undefined,
+  newIpAddress: '',
+  newAccessPeriod: '',
+  supervisorUsername: '',
+  reason: '',
+});
+const deptTree = ref<any[]>([]);
+async function loadDeptTree() {
+  try {
+    deptTree.value = handleTree(await getDeptList());
+  } catch {
+    deptTree.value = [];
+  }
+}
+
+async function handleRoutePrefill() {
+  if (route.query.source !== 'terminal-change') return;
+  const mac = String(route.query.mac ?? '').toUpperCase();
+  if (!mac) return;
+  await loadDeptTree();
+  const terminals = await requestClient.get<any[]>('/infra/terminal/list');
+  const terminal = terminals.find((item) => item.macAddress === mac) ?? {
+    macAddress: mac,
+  };
+  changeTarget.value = terminal;
+  changeForm.newDeptId = terminal.deptId ?? undefined;
+  changeVisible.value = true;
+  // 清掉查询参数，刷新后不会重复弹窗
+  router.replace({ query: {} });
+}
+
+async function submitChange() {
+  const terminal = changeTarget.value;
+  if (!terminal?.macAddress) return;
+  if (!changeForm.supervisorUsername.trim()) {
+    message.error('部门主管账号为必填项（动态审批人）');
+    return;
+  }
+  const definitionId = await resolveFlowDefinitionByName(CHANGE_FLOW_NAME);
+  if (!definitionId) return;
+  changeSubmitting.value = true;
+  try {
+    await startFlowInstance({
+      definitionId,
+      title: `终端变更 ${terminal.macAddress}`,
+      payload: {
+        supervisorUsername: changeForm.supervisorUsername.trim(),
+        macAddress: terminal.macAddress,
+        operation: changeForm.operation,
+        newApplicantName: changeForm.newApplicantName.trim(),
+        newDeptId: changeForm.newDeptId,
+        newIpAddress: changeForm.newIpAddress.trim(),
+        newAccessPeriod: changeForm.newAccessPeriod.trim(),
+        reason: changeForm.reason.trim(),
+      },
+    });
+    message.success('变更申请已提交，等待部门主管审批');
+    changeVisible.value = false;
+    gridApi.query();
+  } catch (error: any) {
+    message.error(error?.message ?? '提交失败');
+  } finally {
+    changeSubmitting.value = false;
+  }
+}
 </script>
 
 <template>
@@ -599,5 +703,71 @@ onActivated(() => gridApi.query());
           </a-timeline>
         </template>
       </a-modal>
+
+    <!-- 终端变更申请（终端页「工单」跳转过来，预填目标终端） -->
+    <a-modal
+      v-model:open="changeVisible"
+      title="终端变更申请"
+      :confirm-loading="changeSubmitting"
+      width="640px"
+      @ok="submitChange"
+    >
+      <div class="mb-3 text-xs text-gray-400">
+        目标终端：{{ changeTarget?.macAddress }}（{{ changeTarget?.hostname || '-' }}，
+        当前使用人 {{ changeTarget?.applicantName || '-' }}）；申请人为当前登录人（部门自动带出），提交后由部门主管审批，通过后自动更新台账。
+      </div>
+      <a-form layout="vertical">
+        <a-row :gutter="16">
+          <a-col :span="8">
+            <a-form-item label="变更类型" required>
+              <a-select v-model:value="changeForm.operation">
+                <a-select-option value="retire">退役（停用）</a-select-option>
+                <a-select-option value="update">信息更新（换人/换IP/换部门）</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="8">
+            <a-form-item label="部门主管账号" required>
+              <a-input v-model:value="changeForm.supervisorUsername" />
+            </a-form-item>
+          </a-col>
+          <template v-if="changeForm.operation === 'update'">
+            <a-col :span="8">
+              <a-form-item label="新使用人">
+                <a-input v-model:value="changeForm.newApplicantName" placeholder="留空不变" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="新部门" extra="树中选中即绝对部门（同名部门在不同公司下是不同节点）">
+                <a-tree-select
+                  v-model:value="changeForm.newDeptId"
+                  :tree-data="deptTree"
+                  :field-names="{ children: 'children', label: 'name', value: 'id' }"
+                  allow-clear
+                  placeholder="留空不变"
+                  tree-default-expand-all
+                  tree-line
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="新 IP">
+                <a-input v-model:value="changeForm.newIpAddress" placeholder="留空不变" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="新使用期限">
+                <a-input v-model:value="changeForm.newAccessPeriod" placeholder="留空不变" />
+              </a-form-item>
+            </a-col>
+          </template>
+          <a-col :span="24">
+            <a-form-item label="变更原因">
+              <a-textarea v-model:value="changeForm.reason" :rows="2" />
+            </a-form-item>
+          </a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
   </Page>
 </template>

@@ -22,6 +22,55 @@ pub(super) async fn apply_resource_side_effect(
 ) {
     use tracing::info;
 
+    // 终端变更工单（resource_type=terminal）：审批通过即执行台账变更——
+    // 换部门/换 IP/使用人/期限或退役（退役同时释放地址）。变更字段在
+    // target_config；资源工单页创建时由表单写入。
+    if ticket.get("resourceType").and_then(Value::as_str) == Some("terminal") {
+        let ticket_id = ticket.get("id").and_then(Value::as_i64);
+        let target = ticket.get("targetResourceId").and_then(Value::as_i64);
+        let mac: Option<String> = match target {
+            Some(id) => sqlx::query_scalar(
+                "SELECT mac_address FROM infra_terminal WHERE id=$1 AND tenant_id=$2 AND deleted=0",
+            )
+            .bind(id)
+            .bind(tenant.id())
+            .fetch_optional(&s.pool)
+            .await
+            .unwrap_or(None),
+            None => None,
+        };
+        let Some(mac) = mac else {
+            warn!(ticket_id, "terminal ticket target not found in ledger; change not applied");
+            return;
+        };
+        // target_config 在仓库层可能已是对象（table_value 解析 JSON 字符串）
+        // 或仍是字符串（直写路径），两种形态都接受。
+        let saved: Value = match ticket.get("targetConfig") {
+            Some(Value::String(text)) => serde_json::from_str(text)
+                .unwrap_or_else(|_| json!({})),
+            Some(value @ Value::Object(_)) => value.clone(),
+            _ => json!({}),
+        };
+        let ticket_type = ticket.get("ticketType").and_then(Value::as_str).unwrap_or("update");
+        let operation = if ticket_type == "reclaim" { "retire" } else { "update" };
+        let mut params = json!({
+            "macAddress": mac,
+            "operation": operation,
+        });
+        if let (Some(object), Some(saved_object)) = (params.as_object_mut(), saved.as_object()) {
+            for key in ["newApplicantName", "newDeptId", "newIpAddress", "newAccessPeriod", "newDepartment"] {
+                if let Some(value) = saved_object.get(key) {
+                    object.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        match crate::workflow::actions::apply_terminal_change(&s.pool, tenant, &params).await {
+            Ok(result) => info!(ticket_id, %result, "terminal change applied by ticket approval"),
+            Err(error) => warn!(ticket_id, %error, "failed to apply terminal change on ticket approval"),
+        }
+        return;
+    }
+
     let Some(target) = ticket.get("targetResourceId").and_then(Value::as_i64) else {
         warn!("ticket approval without targetResourceId; ledger not updated");
         return;

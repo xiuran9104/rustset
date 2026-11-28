@@ -41,7 +41,7 @@ async fn applies_all_migrations_to_empty_postgres() {
         .fetch_one(&pool)
         .await
         .expect("read migration history");
-    assert_eq!(applied, 86);
+    assert_eq!(applied, 87);
     let high_risk_rules: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM infra_high_risk_port_rule WHERE enabled AND deleted = 0",
     )
@@ -458,6 +458,24 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("read tenant reset menu");
     assert_eq!(tenant_reset_menu, 1, "0085 must seed the tenant admin reset button");
+    // 0087：终端变更通知专用模板（不再复用办公网IP申报文案）。
+    let terminal_notice: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_notify_template
+         WHERE code = 'terminal_change_notice' AND deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read terminal change notice template");
+    assert_eq!(terminal_notice, 1, "0087 must seed the terminal change notice template");
+    let change_flow_notice: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM infra_flow_definition
+         WHERE name = '终端变更申请流程' AND tenant_id = 1 AND deleted = 0
+           AND definition::text LIKE '%terminal_change_notice%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read terminal change flow notice step");
+    assert_eq!(change_flow_notice, 1, "0087 must switch the change flow notice to the terminal template");
     // 0086：存量租户 tenant_admin 角色的菜单授权追平当前套餐（只加不删）。
     let under_packaged_roles: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (
