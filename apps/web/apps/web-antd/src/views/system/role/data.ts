@@ -300,7 +300,7 @@ export function useImportFormSchema(): VbenFormSchema[] {
       label: '角色数据',
       component: 'Upload',
       rules: 'required',
-      help: '仅允许导入 xls、xlsx 格式文件；按「角色标识」定位（租户内唯一）',
+      help: '仅允许导入 xlsx；按「角色标识」定位；「挂载部门路径」「数据权限部门路径」与部门导出的路径列一致（数据权限多值逗号分隔，提供时数据范围留空自动置 2）',
     },
     {
       fieldName: 'updateSupport',

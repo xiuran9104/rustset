@@ -57,3 +57,18 @@ export function deleteCloudResource(id: number) {
 export function discoverCloudAssets() {
   return requestClient.post('/infra/cloud-asset/discover');
 }
+
+/** 导出云资源（首列为部门路径，可编辑后直接再导入） */
+export function exportCloudResource() {
+  return requestClient.download('/infra/cloud-resource/export-excel');
+}
+
+/** 下载云资源导入模板 */
+export function importCloudResourceTemplate() {
+  return requestClient.download('/infra/cloud-resource/import-template');
+}
+
+/** 导入云资源（仅新增；同名行失败回执；部门按路径绑定） */
+export function importCloudResource(file: File) {
+  return requestClient.upload('/infra/cloud-resource/import', { file });
+}

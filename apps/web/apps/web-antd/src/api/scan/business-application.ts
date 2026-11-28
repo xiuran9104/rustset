@@ -18,3 +18,18 @@ export async function getApplicationEndpoints(appId: number) {
 export function addApplicationEndpoint(appId: number, data: ScanBusinessApplicationApi.ApplicationEndpoint) {
   return requestClient.post('/infra/application-endpoint/create', toInfraPayload({ ...data, business_application_id: appId }));
 }
+
+/** 导出业务应用（含部门路径，可编辑后直接再导入） */
+export function exportBusinessApplication() {
+  return requestClient.download('/infra/business-application/export-excel');
+}
+
+/** 下载业务应用导入模板 */
+export function importBusinessApplicationTemplate() {
+  return requestClient.download('/infra/business-application/import-template');
+}
+
+/** 导入业务应用（按名称 upsert；负责人按账号绑定；部门按路径绑定） */
+export function importBusinessApplication(file: File) {
+  return requestClient.upload('/infra/business-application/import', { file });
+}

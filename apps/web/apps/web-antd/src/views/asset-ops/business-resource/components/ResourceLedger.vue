@@ -5,6 +5,8 @@ import { computed, onActivated, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
+import { downloadFileFromBlobPart, handleTree } from '@vben/utils';
+
 import { Card, message } from 'ant-design-vue';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
@@ -16,18 +18,26 @@ import { useDeptTreeFilter } from '../../composables/useDeptTreeFilter';
 import {
   createCloudResource,
   deleteCloudResource,
+  exportCloudResource,
   getCloudResourceList,
+  importCloudResource,
+  importCloudResourceTemplate,
   updateCloudResource,
 } from '#/api/scan/cloud-resource';
 import { getMachineRoomList } from '#/api/scan/machine-room';
+import { getDeptList } from '#/api/system/dept';
 import {
   createPhysicalResource,
   deletePhysicalResource,
+  exportPhysicalResource,
   getPhysicalResourceList,
+  importPhysicalResource,
+  importPhysicalResourceTemplate,
   updatePhysicalResource,
 } from '#/api/scan/physical-resource';
 
 import PhysicalNetworkFields from './PhysicalNetworkFields.vue';
+import ExcelImportModal from '../../components/ExcelImportModal.vue';
 
 const props = defineProps<{ fixedResourceType: 'cloud' | 'physical' }>();
 
@@ -44,6 +54,7 @@ function openTicket(record: Resource) {
 interface Resource {
   id?: number;
   resource_type?: string;
+  dept_id?: number;
   ecs_name: string;
   ecs_status: string;
   cloud_region: string;
@@ -69,6 +80,7 @@ interface Resource {
   ipmi_address?: string;
   warranty_expiry?: string;
   project_name?: string;
+  business_owner?: string;
   contract_name?: string;
   supplier_name?: string;
   deployment_type?: string;
@@ -133,6 +145,24 @@ const emptyForm = (): Resource => ({
 });
 const form = ref<Resource>(emptyForm());
 
+/* ---------- 部门（0081）：列表名称列 + 编辑树选择 + 存量补挂 ---------- */
+const deptRows = ref<{ id: number; name: string; parent_id?: number }[]>([]);
+const deptTree = ref<any[]>([]);
+async function loadDeptTree() {
+  try {
+    const flat = await getDeptList();
+    deptRows.value = flat;
+    deptTree.value = handleTree(flat) as any[];
+  } catch {
+    deptRows.value = [];
+    deptTree.value = [];
+  }
+}
+loadDeptTree();
+function deptName(id?: number) {
+  return deptRows.value.find((item) => item.id === id)?.name || '-';
+}
+
 const deploymentLabel: Record<string, string> = {
   cloud_managed: '云平台自有节点',
   datacenter_managed: '机柜托管',
@@ -153,12 +183,18 @@ const api = computed(() =>
         create: createPhysicalResource,
         update: updatePhysicalResource,
         remove: deletePhysicalResource,
+        export: exportPhysicalResource,
+        importTemplate: importPhysicalResourceTemplate,
+        import: importPhysicalResource,
       }
     : {
         list: getCloudResourceList,
         create: createCloudResource,
         update: updateCloudResource,
         remove: deleteCloudResource,
+        export: exportCloudResource,
+        importTemplate: importCloudResourceTemplate,
+        import: importCloudResource,
       },
 );
 const permissionCode = computed(() => (suffix: string) =>
@@ -191,10 +227,21 @@ async function fetchData() {
 }
 
 /* ---------- 部门树筛选（0081，同用户管理交互：本部门 + 子孙） ---------- */
-const { matchesDept, selectDept } = useDeptTreeFilter();
+const { matchesDept, selectDept, selectUnassigned, unassignedOnly } = useDeptTreeFilter();
 async function handleDeptSelect(dept?: any) {
   await selectDept(dept);
   gridApi.query();
+}
+
+/* ---------- Excel 导入导出（首列部门路径，导出可回导） ---------- */
+const importVisible = ref(false);
+
+async function handleExport() {
+  const data = await api.value.export();
+  downloadFileFromBlobPart({
+    fileName: `${pageMeta.value.entity}.xlsx`,
+    source: data,
+  });
 }
 
 /* ---------- 表格：台账为只读全量接口，query 内多条件过滤 + 切片分页 ---------- */
@@ -211,7 +258,15 @@ async function queryResources(
   const rows = data.value.filter((row) => {
     if (!matchesDept(row, 'dept_id')) return false;
     if (!keyword) return true;
-    return [row.ecs_name, row.cloud_region, row.customer_name, row.ip_address]
+    return [
+      row.ecs_name,
+      row.cloud_region,
+      row.customer_name,
+      row.ip_address,
+      row.application_name,
+      row.project_name,
+      row.business_owner,
+    ]
       .filter(Boolean)
       .some((value) => String(value).toLowerCase().includes(keyword));
   });
@@ -262,6 +317,12 @@ const [Grid, gridApi] = useVbenVxeGrid({
         slots: { default: 'ecsStatus' },
       },
       { field: 'customer_name', title: '客户', width: 110 },
+      {
+        field: 'dept_id',
+        title: '部门',
+        minWidth: 110,
+        formatter: ({ cellValue }) => deptName(cellValue),
+      },
       { field: 'spec', title: '规格', width: 110, slots: { default: 'spec' } },
       {
         field: 'ip_address',
@@ -403,6 +464,24 @@ async function handleDelete(row: Resource) {
     <div class="flex h-full w-full">
       <Card class="mr-4 h-full w-1/6">
         <DeptTreeSelect @select="handleDeptSelect" />
+        <a-tag
+          v-if="unassignedOnly"
+          class="mt-2"
+          closable
+          color="orange"
+          @close="handleDeptSelect()"
+        >
+          未分配部门
+        </a-tag>
+        <a-button
+          v-else
+          block
+          class="mt-2"
+          size="small"
+          @click="selectUnassigned(); gridApi.query()"
+        >
+          只看未分配
+        </a-button>
       </Card>
       <div class="w-5/6">
         <a-page-header
@@ -420,6 +499,20 @@ async function handleDelete(row: Resource) {
                 icon: ACTION_ICON.ADD,
                 auth: [permissionCode('create')],
                 onClick: openCreate,
+              },
+              {
+                label: 'Excel 导入',
+                type: 'primary',
+                icon: ACTION_ICON.UPLOAD,
+                auth: [permissionCode('create')],
+                onClick: () => (importVisible = true),
+              },
+              {
+                label: '导出',
+                type: 'primary',
+                icon: ACTION_ICON.DOWNLOAD,
+                auth: [permissionCode('query')],
+                onClick: handleExport,
               },
             ]"
           />
@@ -466,7 +559,11 @@ async function handleDelete(row: Resource) {
             :color="
               new Date(row.expire_at.replace('T', ' ')) < new Date()
                 ? 'red'
-                : 'blue'
+                : new Date(row.expire_at.replace('T', ' ')).getTime() -
+                    Date.now() <
+                  30 * 86400_000
+                  ? 'orange'
+                  : 'blue'
             "
           >
             {{ row.expire_at }}
@@ -506,6 +603,14 @@ async function handleDelete(row: Resource) {
       </Grid>
       </div>
     </div>
+      <ExcelImportModal
+        v-model:open="importVisible"
+        :title="`导入${pageMeta.entity}`"
+        :load-template="api.importTemplate"
+        :submit="api.import"
+        :template-name="`${pageMeta.entity}导入模板.xlsx`"
+        @success="gridApi.query()"
+      />
       <a-modal
         v-model:open="modalVisible"
         :title="(editingId ? '编辑' : '新建') + pageMeta.entity"
@@ -559,6 +664,19 @@ async function handleDelete(row: Resource) {
                   v-model:value="form.memory_gb"
                   :min="1"
                   style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="所属部门">
+                <a-tree-select
+                  v-model:value="form.dept_id"
+                  :tree-data="deptTree"
+                  :field-names="{ children: 'children', label: 'name', value: 'id' }"
+                  allow-clear
+                  placeholder="选择部门（可留空）"
+                  tree-default-expand-all
+                  tree-line
                 />
               </a-form-item>
             </a-col>

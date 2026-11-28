@@ -23,16 +23,14 @@ const USER_IMPORT_COLUMNS: &[(&str, &str)] = &[
     ("username", "用户名"),
     ("nickname", "用户昵称"),
     ("password", "密码"),
-    ("deptId", "部门编号"),
+    ("deptPath", "部门路径，如 深圳总公司/研发部门"),
     ("email", "邮箱"),
     ("mobile", "手机号"),
     ("sex", "性别"),
     ("postIds", "岗位编号，逗号分隔"),
-    ("roleIds", "角色编号，逗号分隔"),
+    ("roleCodes", "角色标识，逗号分隔"),
     ("status", "状态"),
     ("remark", "备注"),
-    ("deptPath", "部门路径，如 深圳总公司/研发部门"),
-    ("roleCodes", "角色标识，逗号分隔"),
 ];
 
 /// 部门导入：按「部门路径」定位（同 Linux 绝对路径语义：同一路径唯一），
@@ -46,11 +44,16 @@ const DEPT_IMPORT_COLUMNS: &[(&str, &str)] = &[
 ];
 
 /// 角色导入：按「角色标识」定位（租户内唯一键，同工单 code 语义）。
+/// 部门列均为路径（与部门导出闭环）：挂载部门路径 → dept_id（0084 挂载），
+/// 数据权限部门路径（逗号分隔）→ data_scope_dept_ids，且 dataScope 留空
+/// 时提供路径自动置 2（自定义部门）。
 const ROLE_IMPORT_COLUMNS: &[(&str, &str)] = &[
     ("name", "角色名称"),
     ("code", "角色标识"),
-    ("sort", "排序"),
+    ("mountDeptPath", "挂载部门路径"),
     ("dataScope", "数据范围 1-5"),
+    ("dataScopeDeptPaths", "数据权限部门路径，逗号分隔"),
+    ("sort", "排序"),
     ("status", "状态"),
     ("remark", "备注"),
 ];
@@ -188,6 +191,72 @@ fn dept_path(by_id: &std::collections::HashMap<i64, (String, i64)>, id: i64) -> 
     }
     segments.reverse();
     segments.join("/")
+}
+
+/// 角色导出（专用）：部门以路径列表达——挂载部门 + 数据权限部门，
+/// 与部门导出/导入闭环（编号是内部值，路径才可迁移）。
+pub async fn role_export(
+    user: CurrentUser,
+    State(state): State<SystemState>,
+) -> Result<Response, AppError> {
+    require(&user, "system:role:export")?;
+    let tenant_id = current_tenant_id(&user)?;
+    let rows: Vec<(i64, String, String, Option<i64>, i16, Option<String>, i32, i16, Option<String>)> =
+        sqlx::query_as(
+            "SELECT id, name, code, dept_id, data_scope, data_scope_dept_ids, sort, status, remark
+             FROM system_role WHERE deleted = 0 AND tenant_id = $1 ORDER BY sort, id",
+        )
+        .bind(tenant_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|_| AppError::internal("failed to export roles"))?;
+    let by_id: std::collections::HashMap<i64, (String, i64)> = sqlx::query_as(
+        "SELECT id, name, parent_id FROM system_dept WHERE deleted = 0",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read departments"))?
+    .into_iter()
+    .collect();
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, name, code, dept_id, data_scope, scope_ids, sort, status, remark)| {
+            let scope_paths: Vec<String> = scope_ids
+                .and_then(|raw| serde_json::from_str::<Vec<i64>>(&raw).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|dept| dept_path(&by_id, dept))
+                .collect();
+            json!({
+                "id": id,
+                "name": name,
+                "code": code,
+                "mountDeptPath": dept_path(&by_id, dept_id.unwrap_or(0)),
+                "dataScope": data_scope,
+                "dataScopeDeptPaths": scope_paths.join("，"),
+                "sort": sort,
+                "status": status,
+                "remark": remark.unwrap_or_default(),
+            })
+        })
+        .collect();
+    workbook_response(
+        "system-role.xlsx",
+        "角色",
+        &[
+            ("id", "编号"),
+            ("name", "角色名称"),
+            ("code", "角色标识"),
+            ("mountDeptPath", "挂载部门路径"),
+            ("dataScope", "数据范围"),
+            ("dataScopeDeptPaths", "数据权限部门路径"),
+            ("sort", "排序"),
+            ("status", "状态"),
+            ("remark", "备注"),
+        ],
+        &rows,
+    )
+    .map_err(AppError::internal)
 }
 
 pub async fn role_import_template() -> Result<Response, AppError> {
@@ -442,8 +511,10 @@ async fn import_one_dept(
 struct RoleImportRecord {
     name: String,
     code: String,
+    mount_dept_path: String,
+    data_scope: Option<i16>,
+    data_scope_paths: Vec<String>,
     sort: i32,
-    data_scope: i16,
     status: i16,
     remark: String,
 }
@@ -502,12 +573,38 @@ async fn import_one_role(
     if code.chars().count() > 100 {
         return Err("角色标识超长（≤100 字符）".to_owned());
     }
-    if !(1..=5).contains(&record.data_scope) {
-        return Err("数据范围必须是 1-5".to_owned());
-    }
     if !matches!(record.status, 0 | 1) {
         return Err("状态必须是 0（开启）或 1（关闭）".to_owned());
     }
+    // 部门均以路径表达（与部门导出闭环）：挂载部门 → dept_id（0084 挂载）；
+    // 数据权限部门路径 → data_scope_dept_ids，dataScope 留空时提供路径自动置 2。
+    let dept_id = if record.mount_dept_path.trim().is_empty() {
+        None
+    } else {
+        Some(
+            resolve_dept_path_id(&state.pool, tenant_id, &record.mount_dept_path)
+                .await?,
+        )
+    };
+    let data_scope = match record.data_scope {
+        Some(value) => {
+            if !(1..=5).contains(&value) {
+                return Err("数据范围必须是 1-5".to_owned());
+            }
+            value
+        }
+        None if !record.data_scope_paths.is_empty() => 2,
+        None => 1,
+    };
+    let data_scope_dept_ids = if record.data_scope_paths.is_empty() {
+        "[]".to_owned()
+    } else {
+        let mut ids = Vec::with_capacity(record.data_scope_paths.len());
+        for path in &record.data_scope_paths {
+            ids.push(resolve_dept_path_id(&state.pool, tenant_id, path).await?);
+        }
+        json!(ids).to_string()
+    };
     let existing: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM system_role WHERE code=$1 AND tenant_id=$2 AND deleted=0 ORDER BY id",
     )
@@ -523,13 +620,16 @@ async fn import_one_role(
             }
             sqlx::query(
                 "UPDATE system_role
-                 SET name=$2, sort=$3, data_scope=$4, status=$5, remark=$6, updater=$7, update_time=now()
-                 WHERE id=$1 AND tenant_id=$8 AND deleted=0",
+                 SET name=$2, sort=$3, data_scope=$4, data_scope_dept_ids=$5,
+                     dept_id=$6, status=$7, remark=$8, updater=$9, update_time=now()
+                 WHERE id=$1 AND tenant_id=$10 AND deleted=0",
             )
             .bind(id)
             .bind(name)
             .bind(record.sort)
-            .bind(record.data_scope)
+            .bind(data_scope)
+            .bind(&data_scope_dept_ids)
+            .bind(dept_id)
             .bind(record.status)
             .bind(record.remark.trim())
             .bind(&user.username)
@@ -542,14 +642,16 @@ async fn import_one_role(
         [] => {
             sqlx::query(
                 "INSERT INTO system_role
-                     (id, name, code, sort, data_scope, data_scope_dept_ids, status, type,
-                      remark, creator, updater, tenant_id)
-                 VALUES (nextval('system_role_seq'),$1,$2,$3,$4,'',$5,2,$6,$7,$7,$8)",
+                     (id, name, code, sort, data_scope, data_scope_dept_ids, dept_id,
+                      status, type, remark, creator, updater, tenant_id)
+                 VALUES (nextval('system_role_seq'),$1,$2,$3,$4,$5,$6,$7,2,$8,$9,$9,$10)",
             )
             .bind(name)
             .bind(code)
             .bind(record.sort)
-            .bind(record.data_scope)
+            .bind(data_scope)
+            .bind(&data_scope_dept_ids)
+            .bind(dept_id)
             .bind(record.status)
             .bind(record.remark.trim())
             .bind(&user.username)
@@ -574,7 +676,6 @@ macro_rules! export_handler {
     };
 }
 
-export_handler!(role_export, "role");
 export_handler!(post_export, "post");
 export_handler!(dict_type_export, "dict_type");
 export_handler!(dict_data_export, "dict_data");
@@ -620,24 +721,7 @@ async fn export_kind(
 
 fn export_spec(kind: &str) -> Option<ExportSpec> {
     let spec = match kind {
-        "role" => ExportSpec {
-            table: "system_role",
-            filename: "system-role.xlsx",
-            sheet_name: "角色",
-            permission: Some("system:role:export"),
-            tenant_scoped: true,
-            columns: &[
-                ("id", "编号"),
-                ("name", "角色名称"),
-                ("code", "角色标识"),
-                ("sort", "排序"),
-                ("dataScope", "数据范围"),
-                ("status", "状态"),
-                ("type", "类型"),
-                ("remark", "备注"),
-                ("createTime", "创建时间"),
-            ],
-        },
+        // "role" 已改为专用导出（role_export）：部门以路径列表达，与导入闭环。
         "post" => ExportSpec {
             table: "system_post",
             filename: "system-post.xlsx",
@@ -820,18 +904,18 @@ struct UserImportRecord {
     username: String,
     nickname: String,
     password: String,
-    dept_id: Option<i64>,
+    /// 部门路径（如 深圳总公司/研发部门）：部门的唯一定位方式——编号是
+    /// 内部值、部门名会重复，路径与部门导入导出闭环。留空 = 更新时保留
+    /// 原部门。
+    dept_path: String,
     email: String,
     mobile: String,
     sex: i16,
     post_ids: Vec<i64>,
-    role_ids: Vec<i64>,
+    /// 角色标识（逗号分隔）：留空 = 更新时保留原角色（不清洗）。
+    role_codes: Vec<String>,
     status: i16,
     remark: String,
-    /// 部门路径（如 深圳总公司/研发部门）：deptId 为空时的定位方式。
-    dept_path: String,
-    /// 角色标识（逗号分隔）：roleIds 为空时的定位方式。
-    role_codes: Vec<String>,
 }
 
 enum ImportAction {
@@ -898,28 +982,22 @@ async fn import_one_user(
     record: &UserImportRecord,
     update_support: bool,
 ) -> Result<ImportAction, String> {
-    // 部门定位：编号优先；未填编号时按路径解析（不建部门，只读）。
-    let dept_id = match record.dept_id {
-        Some(id) if id > 0 => Some(id),
-        _ if !record.dept_path.trim().is_empty() => {
-            Some(
-                resolve_dept_path_id(&state.pool, tenant_id, &record.dept_path)
-                    .await?,
-            )
-        }
-        _ => record.dept_id,
-    };
-    // 角色定位：编号优先；未填编号时按标识解析。
-    let role_ids = if record.role_ids.is_empty() && !record.role_codes.is_empty() {
-        resolve_role_ids_by_codes(&state.pool, tenant_id, &record.role_codes).await?
+    // 部门定位：路径是唯一定位方式（编号是内部值，部门名会重复）。
+    // 留空 = 更新时保留原部门。
+    let dept_id = if record.dept_path.trim().is_empty() {
+        None
     } else {
-        record.role_ids.clone()
+        Some(
+            resolve_dept_path_id(&state.pool, tenant_id, &record.dept_path)
+                .await?,
+        )
     };
-    let record = UserImportRecord {
-        dept_id,
-        role_ids,
-        role_codes: Vec::new(),
-        ..record.clone()
+    // 角色定位：标识解析；留空 = 更新时保留原角色（replace_roles 空数组
+    // 即清空全部角色，历史版本会误清洗）。
+    let role_ids = if record.role_codes.is_empty() {
+        None
+    } else {
+        Some(resolve_role_ids_by_codes(&state.pool, tenant_id, &record.role_codes).await?)
     };
     let existing_id = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM system_users WHERE username=$1 AND tenant_id=$2 AND deleted=0",
@@ -939,6 +1017,15 @@ async fn import_one_user(
         if !update_support {
             return Err("用户已存在".to_owned());
         }
+        // 部门留空保留原值。
+        let existing_dept: Option<i64> = sqlx::query_scalar(
+            "SELECT dept_id FROM system_users WHERE id=$1 AND tenant_id=$2 AND deleted=0",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| "查询用户失败".to_owned())?;
         sqlx::query(
             "UPDATE system_users
              SET nickname=$2, remark=$3, dept_id=$4, email=$5, mobile=$6,
@@ -948,7 +1035,7 @@ async fn import_one_user(
         .bind(id)
         .bind(&record.nickname)
         .bind(&record.remark)
-        .bind(record.dept_id)
+        .bind(dept_id.or(existing_dept))
         .bind(&record.email)
         .bind(&record.mobile)
         .bind(record.sex)
@@ -958,24 +1045,29 @@ async fn import_one_user(
         .execute(&mut *tx)
         .await
         .map_err(|_| "更新用户失败".to_owned())?;
-        super::user_relations::replace_posts(
-            &mut tx,
-            id,
-            &record.post_ids,
-            &user.username,
-            tenant_id,
-        )
-        .await
-        .map_err(|_| "岗位不存在".to_owned())?;
-        super::user_relations::replace_roles(
-            &mut tx,
-            Some(&user),
-            id,
-            &record.role_ids,
-            tenant_id,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        // 岗位/角色留空保留原值；提供即整组替换。
+        if !record.post_ids.is_empty() {
+            super::user_relations::replace_posts(
+                &mut tx,
+                id,
+                &record.post_ids,
+                &user.username,
+                tenant_id,
+            )
+            .await
+            .map_err(|_| "岗位不存在".to_owned())?;
+        }
+        if let Some(role_ids) = &role_ids {
+            super::user_relations::replace_roles(
+                &mut tx,
+                Some(&user),
+                id,
+                role_ids,
+                tenant_id,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         tx.commit().await.map_err(|_| "提交事务失败".to_owned())?;
         return Ok(ImportAction::Updated);
     }
@@ -1001,7 +1093,7 @@ async fn import_one_user(
     .bind(password_hash)
     .bind(&record.nickname)
     .bind(&record.remark)
-    .bind(record.dept_id)
+    .bind(dept_id)
     .bind(&record.email)
     .bind(&record.mobile)
     .bind(record.sex)
@@ -1020,9 +1112,11 @@ async fn import_one_user(
     super::user_relations::replace_posts(&mut tx, id, &record.post_ids, &user.username, tenant_id)
         .await
         .map_err(|_| "岗位不存在".to_owned())?;
-    super::user_relations::replace_roles(&mut tx, Some(&user), id, &record.role_ids, tenant_id)
-        .await
-        .map_err(|error| error.to_string())?;
+    if let Some(role_ids) = &role_ids {
+        super::user_relations::replace_roles(&mut tx, Some(&user), id, role_ids, tenant_id)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     tx.commit().await.map_err(|_| "提交事务失败".to_owned())?;
     Ok(ImportAction::Created)
 }
@@ -1046,17 +1140,14 @@ fn read_user_import_rows(bytes: &[u8]) -> Result<Vec<UserImportRecord>, AppError
             username: cell_string(row.first()),
             nickname: cell_string(row.get(1)),
             password: cell_string(row.get(2)),
-            dept_id: cell_i64(row.get(3)),
+            dept_path: cell_string(row.get(3)),
             email: cell_string(row.get(4)),
             mobile: cell_string(row.get(5)),
             sex: cell_i64(row.get(6)).unwrap_or(1) as i16,
             post_ids: split_ids(&cell_string(row.get(7))),
-            role_ids: split_ids(&cell_string(row.get(8))),
+            role_codes: split_codes(&cell_string(row.get(8))),
             status: cell_i64(row.get(9)).unwrap_or(0) as i16,
             remark: cell_string(row.get(10)),
-            // 追加列（旧模板缺失时为空）：部门路径 / 角色标识。
-            dept_path: cell_string(row.get(11)),
-            role_codes: split_codes(&cell_string(row.get(12))),
         })
         .collect())
 }
@@ -1104,10 +1195,12 @@ fn read_role_import_rows(bytes: &[u8]) -> Result<Vec<RoleImportRecord>, AppError
         .map(|row| RoleImportRecord {
             name: cell_string(row.first()),
             code: cell_string(row.get(1)),
-            sort: cell_i64(row.get(2)).unwrap_or(0) as i32,
-            data_scope: cell_i64(row.get(3)).unwrap_or(1) as i16,
-            status: cell_i64(row.get(4)).unwrap_or(0) as i16,
-            remark: cell_string(row.get(5)),
+            mount_dept_path: cell_string(row.get(2)),
+            data_scope: cell_i64(row.get(3)).map(|value| value as i16),
+            data_scope_paths: split_codes(&cell_string(row.get(4))),
+            sort: cell_i64(row.get(5)).unwrap_or(0) as i32,
+            status: cell_i64(row.get(6)).unwrap_or(0) as i16,
+            remark: cell_string(row.get(7)),
         })
         .collect())
 }

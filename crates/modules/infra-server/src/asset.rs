@@ -114,6 +114,18 @@ pub fn routes() -> ApiRouter<InfraState> {
             "/infra/cloud-resource/delete-list",
             delete(cloud_resource_delete_list),
         )
+        .api_route(
+            "/infra/cloud-resource/export-excel",
+            get(crate::excel::cloud_resource_export),
+        )
+        .api_route(
+            "/infra/cloud-resource/import-template",
+            get(crate::excel::cloud_resource_import_template),
+        )
+        .api_route(
+            "/infra/cloud-resource/import",
+            post(crate::excel::cloud_resource_import),
+        )
         .api_route("/infra/physical-resource/page", get(physical_resource_page))
         .api_route("/infra/physical-resource/list", get(physical_resource_list))
         .api_route("/infra/physical-resource/get", get(physical_resource_get))
@@ -133,6 +145,27 @@ pub fn routes() -> ApiRouter<InfraState> {
             "/infra/physical-resource/delete-list",
             delete(physical_resource_delete_list),
         )
+        .api_route(
+            "/infra/physical-resource/export-excel",
+            get(crate::excel::physical_resource_export),
+        )
+        .api_route(
+            "/infra/physical-resource/import-template",
+            get(crate::excel::physical_resource_import_template),
+        )
+        .api_route(
+            "/infra/physical-resource/import",
+            post(crate::excel::physical_resource_import),
+        )
+        .api_route(
+            "/infra/terminal/export-excel",
+            get(crate::excel::terminal_export),
+        )
+        .api_route(
+            "/infra/terminal/import-template",
+            get(crate::excel::terminal_import_template),
+        )
+        .api_route("/infra/terminal/import", post(crate::excel::terminal_import))
 }
 
 

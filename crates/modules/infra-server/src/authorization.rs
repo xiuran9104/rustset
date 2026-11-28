@@ -312,9 +312,19 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/automation-credential/get",
         Some("infra:automation-config:query"),
     ),
-    (
+        (
+        "GET",
+        "/infra/business-application/export-excel",
+        Some("infra:business-application:query"),
+    ),
+(
         "GET",
         "/infra/business-application/get",
+        Some("infra:business-application:query"),
+    ),
+    (
+        "GET",
+        "/infra/business-application/import-template",
         Some("infra:business-application:query"),
     ),
     (
@@ -378,12 +388,22 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/cloud-provider-config/page",
         Some("infra:cloud-provider-config:query"),
     ),
-    (
+        (
+        "GET",
+        "/infra/cloud-resource/export-excel",
+        Some("infra:cloud-resource:query"),
+    ),
+(
         "GET",
         "/infra/cloud-resource/get",
         Some("infra:cloud-resource:query"),
     ),
-    (
+        (
+        "GET",
+        "/infra/cloud-resource/import-template",
+        Some("infra:cloud-resource:query"),
+    ),
+(
         "GET",
         "/infra/cloud-resource/list",
         Some("infra:cloud-resource:query"),
@@ -553,12 +573,22 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/network-zone/page",
         Some("infra:network-zone:query"),
     ),
-    (
+        (
+        "GET",
+        "/infra/physical-resource/export-excel",
+        Some("infra:physical-resource:query"),
+    ),
+(
         "GET",
         "/infra/physical-resource/get",
         Some("infra:physical-resource:query"),
     ),
-    (
+        (
+        "GET",
+        "/infra/physical-resource/import-template",
+        Some("infra:physical-resource:query"),
+    ),
+(
         "GET",
         "/infra/physical-resource/list",
         Some("infra:physical-resource:query"),
@@ -629,7 +659,17 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/terminal-ip/eligible-vlans",
         Some("infra:flow-instance:start"),
     ),
-    ("GET", "/infra/terminal/list", Some("infra:terminal:query")),
+        (
+        "GET",
+        "/infra/terminal/export-excel",
+        Some("infra:terminal:query"),
+    ),
+    (
+        "GET",
+        "/infra/terminal/import-template",
+        Some("infra:terminal:query"),
+    ),
+("GET", "/infra/terminal/list", Some("infra:terminal:query")),
     ("GET", "/infra/terminal/page", Some("infra:terminal:query")),
     ("GET", "/infra/vlan/dept-list", Some("infra:vlan:query")),
     ("GET", "/infra/vlan/eligible", Some("infra:vlan:query")),
@@ -670,7 +710,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/business-application/create",
         Some("infra:business-application:create"),
     ),
-    (
+        (
+        "POST",
+        "/infra/business-application/import",
+        Some("infra:business-application:create"),
+    ),
+(
         "POST",
         "/infra/cloud-asset/create",
         Some("infra:cloud-asset:create"),
@@ -700,7 +745,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/cloud-resource/create",
         Some("infra:cloud-resource:create"),
     ),
-    (
+        (
+        "POST",
+        "/infra/cloud-resource/import",
+        Some("infra:cloud-resource:create"),
+    ),
+(
         "POST",
         "/infra/cloud-zone/create",
         Some("infra:cloud-zone:create"),
@@ -790,7 +840,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/physical-resource/create",
         Some("infra:physical-resource:create"),
     ),
-    (
+        (
+        "POST",
+        "/infra/physical-resource/import",
+        Some("infra:physical-resource:create"),
+    ),
+(
         "POST",
         "/infra/resource-ticket/create",
         Some("infra:resource-ticket:create"),
@@ -827,7 +882,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/task/trigger-scan",
         Some("infra:task:execute"),
     ),
-    (
+        (
+        "POST",
+        "/infra/terminal/import",
+        Some("infra:terminal:update"),
+    ),
+(
         "POST",
         "/infra/vlan/create",
         Some("infra:vlan:create"),
@@ -1039,7 +1099,7 @@ mod tests {
 
     #[test]
     fn registry_covers_every_entry_with_sorted_keys() {
-        assert_eq!(ROUTE_PERMISSIONS.len(), 251);
+        assert_eq!(ROUTE_PERMISSIONS.len(), 263);
         for window in ROUTE_PERMISSIONS.windows(2) {
             assert!(
                 (window[0].0, window[0].1) < (window[1].0, window[1].1),

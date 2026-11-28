@@ -14,6 +14,8 @@ import { getSimpleDeptList } from '#/api/system/dept';
 
 export function useDeptTreeFilter() {
   const selectedDeptId = ref<number | undefined>(undefined);
+  /** 「未分配」模式：true 时匹配 dept_id 为空的行（存量补挂入口）。 */
+  const unassignedOnly = ref(false);
   const depts = ref<SystemDeptApi.Dept[]>([]);
   let loaded = false;
 
@@ -42,6 +44,7 @@ export function useDeptTreeFilter() {
 
   /** 选中部门 + 全部子孙的 id 集合；未选中为 null（不过滤）。 */
   const deptIdSet = computed<null | Set<number>>(() => {
+    if (unassignedOnly.value) return null; // 由 matchesDept 特判空部门
     const root = selectedDeptId.value;
     if (!root) return null;
     const set = new Set<number>();
@@ -61,15 +64,34 @@ export function useDeptTreeFilter() {
   async function selectDept(dept?: SystemDeptApi.Dept) {
     await ensureDeptList();
     selectedDeptId.value = dept?.id;
+    unassignedOnly.value = false;
+  }
+
+  /** 切到「未分配」模式：匹配部门为空的行（存量补挂入口）。 */
+  function selectUnassigned() {
+    unassignedOnly.value = true;
+    selectedDeptId.value = undefined;
   }
 
   /** 行是否命中部门过滤；key 按页面行键名（终端页 deptId，台账页 dept_id）。 */
   function matchesDept(row: any, key: 'deptId' | 'dept_id' = 'deptId'): boolean {
+    if (unassignedOnly.value) {
+      const id = row?.[key];
+      return typeof id !== 'number' || id <= 0;
+    }
     const set = deptIdSet.value;
     if (!set) return true;
     const id = row?.[key];
     return typeof id === 'number' && set.has(id);
   }
 
-  return { selectedDeptId, deptIdSet, selectDept, matchesDept, ensureDeptList };
+  return {
+    selectedDeptId,
+    deptIdSet,
+    unassignedOnly,
+    selectDept,
+    selectUnassigned,
+    matchesDept,
+    ensureDeptList,
+  };
 }

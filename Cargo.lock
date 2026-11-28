@@ -2945,6 +2945,7 @@ dependencies = [
  "async-trait",
  "aws-sdk-s3",
  "axum",
+ "calamine",
  "chrono",
  "quick-xml 0.36.2",
  "regex",

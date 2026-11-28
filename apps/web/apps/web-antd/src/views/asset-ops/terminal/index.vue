@@ -9,15 +9,21 @@ import type { SystemDeptApi } from '#/api/system/dept';
 import { onActivated, reactive, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
-import { handleTree } from '@vben/utils';
+import { downloadFileFromBlobPart, handleTree } from '@vben/utils';
 
 import { Card, message } from 'ant-design-vue';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { startFlowInstance } from '#/api/asset-ops/flow';
+import {
+  exportTerminal,
+  importTerminal,
+  importTerminalTemplate,
+} from '#/api/scan/terminal';
 import { getDeptList } from '#/api/system/dept';
 import { requestClient } from '#/api/request';
 import { DeptTreeSelect } from '#/views/system/dept/components';
+import ExcelImportModal from '../components/ExcelImportModal.vue';
 import { useDeptTreeFilter } from '../composables/useDeptTreeFilter';
 import { resolveFlowDefinitionByName } from '../composables/useFlowTicket';
 
@@ -26,6 +32,7 @@ interface Terminal {
   applicantName?: string;
   createTime?: string;
   department?: string;
+  deptId?: number;
   deviceType?: string;
   employeeId?: string;
   hostname?: string;
@@ -46,10 +53,18 @@ const tabs = [
 ];
 
 /* ---------- 部门树筛选（0081，同用户管理交互：本部门 + 子孙） ---------- */
-const { matchesDept, selectDept } = useDeptTreeFilter();
+const { matchesDept, selectDept, selectUnassigned, unassignedOnly } = useDeptTreeFilter();
 async function handleDeptSelect(dept?: SystemDeptApi.Dept) {
   await selectDept(dept);
   gridApi.query();
+}
+
+/* ---------- Excel 导入导出（MAC upsert；分配 IP 导入不触碰） ---------- */
+const importVisible = ref(false);
+
+async function handleExport() {
+  const data = await exportTerminal();
+  downloadFileFromBlobPart({ fileName: '终端设备.xlsx', source: data });
 }
 
 // terminal/page 为分页接口但无服务端过滤参数：沿用 pageSize 上限 200 拉取
@@ -113,7 +128,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
       { field: 'networkZone', title: '接入区域', width: 90 },
       { field: 'accessPeriod', title: '使用期限', width: 90 },
       { field: 'applicantName', title: '使用人', width: 90 },
-      { field: 'department', title: '部门', width: 110 },
+      { field: 'department', title: '部门', width: 130, slots: { default: 'department' } },
       { field: 'employeeId', title: '工号', width: 90 },
       { field: 'status', title: '状态', width: 85, slots: { default: 'status' } },
       { field: 'createTime', title: '入账时间', width: 170, slots: { default: 'createTime' } },
@@ -289,6 +304,24 @@ async function handleDelete(record: any) {
     <div class="flex h-full w-full">
       <Card class="mr-4 h-full w-1/6">
         <DeptTreeSelect @select="handleDeptSelect" />
+        <a-tag
+          v-if="unassignedOnly"
+          class="mt-2"
+          closable
+          color="orange"
+          @close="handleDeptSelect()"
+        >
+          未分配部门
+        </a-tag>
+        <a-button
+          v-else
+          block
+          class="mt-2"
+          size="small"
+          @click="selectUnassigned(); gridApi.query()"
+        >
+          只看未分配
+        </a-button>
       </Card>
       <div class="w-5/6">
         <a-page-header
@@ -307,6 +340,26 @@ async function handleDelete(record: any) {
           </a-radio-button>
         </a-radio-group>
         <Grid table-title="终端台账">
+        <template #toolbar-tools>
+          <TableAction
+            :actions="[
+              {
+                label: 'Excel 导入',
+                type: 'primary',
+                icon: ACTION_ICON.UPLOAD,
+                auth: ['infra:terminal:update'],
+                onClick: () => (importVisible = true),
+              },
+              {
+                label: '导出',
+                type: 'primary',
+                icon: ACTION_ICON.DOWNLOAD,
+                auth: ['infra:terminal:query'],
+                onClick: handleExport,
+              },
+            ]"
+          />
+        </template>
       <template #mac="{ row }">
         <a-typography-text copyable style="font-family: monospace">
           {{ row.macAddress }}
@@ -314,6 +367,18 @@ async function handleDelete(record: any) {
       </template>
       <template #createTime="{ row }">
         {{ String(row.createTime ?? '').slice(0, 19) }}
+      </template>
+      <!-- 部门列与筛选同源：deptId 命中树内节点显示节点名（可筛选）；
+           仅有旧自由文本的显示灰字并标注，提示走「编辑/变更」补挂部门 -->
+      <template #department="{ row }">
+        <span v-if="row.deptId">{{ row.department }}</span>
+        <a-tooltip v-else-if="row.department">
+          <template #title>旧数据未绑定部门节点，筛选需先在编辑中补挂部门</template>
+          <span style="color: var(--ant-color-text-quaternary, #bfbfbf)">
+            {{ row.department }}（未绑定）
+          </span>
+        </a-tooltip>
+        <span v-else style="color: var(--ant-color-text-quaternary, #bfbfbf)">-</span>
       </template>
       <template #status="{ row }">
         <a-tag :color="row.status === 'active' ? 'green' : 'default'">
@@ -355,6 +420,16 @@ async function handleDelete(record: any) {
     </Grid>
       </div>
     </div>
+
+    <!-- Excel 导入（MAC upsert；分配 IP 导入不触碰） -->
+    <ExcelImportModal
+      v-model:open="importVisible"
+      title="导入终端设备"
+      :load-template="importTerminalTemplate"
+      :submit="importTerminal"
+      template-name="终端设备导入模板.xlsx"
+      @success="gridApi.query()"
+    />
 
     <!-- 申请变更（退役 / 信息更新，走终端变更申请流程） -->
     <a-modal

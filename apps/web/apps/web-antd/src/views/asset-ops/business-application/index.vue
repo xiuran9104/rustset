@@ -65,7 +65,7 @@ function assetCount(
 const activeTab = ref('active');
 
 /* ---------- 部门树筛选（0083，同用户管理交互：本部门 + 子孙） ---------- */
-const { matchesDept, selectDept } = useDeptTreeFilter();
+const { matchesDept, selectDept, selectUnassigned, unassignedOnly } = useDeptTreeFilter();
 async function handleDeptSelect(dept?: any) {
   await selectDept(dept);
   gridApi.query();
@@ -224,6 +224,24 @@ async function addEp() {
     <div class="flex h-full w-full">
       <Card class="mr-4 h-full w-1/6">
         <DeptTreeSelect @select="handleDeptSelect" />
+        <a-tag
+          v-if="unassignedOnly"
+          class="mt-2"
+          closable
+          color="orange"
+          @close="handleDeptSelect()"
+        >
+          未分配部门
+        </a-tag>
+        <a-button
+          v-else
+          block
+          class="mt-2"
+          size="small"
+          @click="selectUnassigned(); gridApi.query()"
+        >
+          只看未分配
+        </a-button>
       </Card>
       <div class="w-5/6">
         <a-tabs v-model:active-key="activeTab" size="small" @change="gridApi.query()">

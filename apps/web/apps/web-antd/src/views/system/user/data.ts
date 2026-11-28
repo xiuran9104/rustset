@@ -240,7 +240,7 @@ export function useImportFormSchema(): VbenFormSchema[] {
       label: '用户数据',
       component: 'Upload',
       rules: 'required',
-      help: '仅允许导入 xls、xlsx 格式文件；部门可填「部门路径」（如 深圳总公司/研发部门），角色可填「角色标识」（逗号分隔），编号留空即生效',
+      help: '仅允许导入 xlsx；部门填「部门路径」（如 深圳总公司/研发部门），角色填「角色标识」（逗号分隔）；更新时部门/岗位/角色留空保留原值',
     },
     {
       fieldName: 'updateSupport',

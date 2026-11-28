@@ -1,4 +1,5 @@
 import { infraCreate, infraDelete, infraGet, infraList, infraUpdate } from './compat';
+import { requestClient } from '#/api/request';
 
 export namespace ScanPhysicalResourceApi {
   export interface PhysicalResource {
@@ -57,4 +58,19 @@ export function updatePhysicalResource(
 }
 export function deletePhysicalResource(id: number) {
   return infraDelete('physical-resource', id);
+}
+
+/** 导出物理资源（含部门路径，可编辑后直接再导入） */
+export function exportPhysicalResource() {
+  return requestClient.download('/infra/physical-resource/export-excel');
+}
+
+/** 下载物理资源导入模板 */
+export function importPhysicalResourceTemplate() {
+  return requestClient.download('/infra/physical-resource/import-template');
+}
+
+/** 导入物理资源（仅新增；同名行失败回执；部门按路径绑定） */
+export function importPhysicalResource(file: File) {
+  return requestClient.upload('/infra/physical-resource/import', { file });
 }

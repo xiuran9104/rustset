@@ -876,25 +876,76 @@ async fn insert_delivered_ledger_row(
     } else {
         "运行中"
     };
-    // 优先用工单登记的 IP，其次取 tofu 输出里的常见 IP 字段。
-    let ip_address = {
-        let from_ticket = str_field("ipAddress");
-        if !from_ticket.is_empty() {
-            from_ticket
+    // IP 回写：优先用工单登记的 IP；否则从 tofu 输出解析——模板实际产出
+    // public_ips/private_ips/instance_ids 数组（旧实现按 public_ip 单值找，
+    // 经常落空）；数组取首值并以逗号合并。
+    let tf_outputs = ticket
+        .get("tfOutputs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let output_str = |keys: &[&str]| -> Option<String> {
+        for key in keys {
+            if let Some(value) = tf_outputs.get(*key) {
+                match value {
+                    Value::String(text) if !text.trim().is_empty() => {
+                        return Some(text.trim().to_string());
+                    }
+                    Value::Array(items) => {
+                        let joined: Vec<String> = items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|item| !item.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        if !joined.is_empty() {
+                            return Some(joined.join(", "));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    };
+    let ip_address = match str_field("ipAddress") {
+        ip if !ip.is_empty() => ip,
+        _ => output_str(&["public_ips", "public_ip", "ip_address", "ip", "private_ips"])
+            .unwrap_or_default(),
+    };
+    let instance_id_value = str_field("instanceId");
+    // OS 兜底：工单没填时从 tofu 输出镜像字段带出（旧实现直接丢弃）。
+    let ecs_os = {
+        let from_ticket = str_field("ecsOs");
+        if from_ticket.is_empty() {
+            output_str(&["os", "image", "ecs_os"]).unwrap_or_default()
         } else {
-            ["public_ip", "ip_address", "ip"]
-                .iter()
-                .find_map(|key| {
-                    ticket
-                        .get("tfOutputs")
-                        .and_then(Value::as_object)
-                        .and_then(|outputs| outputs.get(*key))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .unwrap_or_default()
+            from_ticket
         }
     };
+    // 多台多行：resourceCount>1 且 tofu 产出多实例时按实例拆行——每行独立
+    // instance_id 与 IP（IP 不足的留空），名称带序号；单台/无实例清单时仍
+    // 落一行（instance_id 缺省留空，不再用工单号冒充）。
+    let instance_ids: Vec<String> = tf_outputs
+        .get("instance_ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let ip_list: Vec<String> = ip_address
+        .split(", ")
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect();
+    let row_count = instance_ids.len().max(1);
     let remark = format!("由资源工单 #{ticket_id} 交付生成");
     if resource_type == "physical" {
         sqlx::query(
@@ -983,58 +1034,62 @@ async fn insert_delivered_ledger_row(
             }
         }
     } else {
-        sqlx::query(
-            "INSERT INTO infra_cloud_resource
-             (id, ecs_name, ecs_status, resource_id, cloud_region, cloud_category,
-              customer_name, customer_user_id, instance_id, ecs_type, ecs_os,
-              cpu_cores, memory_gb, system_disk, system_disk_size_gb, ip_address,
-              cloud_platform_id, platform_name, zone_name,
-              contract_name, application_id, application_name, project_name, expire_at,
-              application_status, delivery_status, remarks, dept_id, creator, updater, tenant_id)
-             VALUES (nextval('infra_cloud_resource_seq'), $1, $2, $3, $4, $5,
-                     $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                     $16, $17, $18, $19, $20, $21, $22, $23,
-                     '已批准', '已交付', $24, $25, $26, $26, $27)",
-        )
-        .bind(str_field("ecsName"))
-        .bind(ecs_status)
-        .bind({
-            let instance = str_field("instanceId");
-            if instance.is_empty() {
-                ticket_id.to_string()
+        // 多台拆行：instance_ids 优先，退化到 IP 数；名称带 #序号（仅多行时）。
+        for index in 0..row_count {
+            let row_name = if row_count > 1 {
+                format!("{}-{}", str_field("ecsName"), index + 1)
             } else {
-                instance
-            }
-        })
-        .bind(str_field("cloudRegion"))
-        .bind(str_field("cloudCategory"))
-        .bind(str_field("customerName"))
-        .bind(opt_i64_field("customerUserId"))
-        .bind(str_field("instanceId"))
-        .bind(str_field("ecsType"))
-        .bind(str_field("ecsOs"))
-        .bind(i32_field("cpuCores"))
-        .bind(i32_field("memoryGb"))
-        .bind(str_field("systemDisk"))
-        .bind(i32_field("systemDiskSizeGb"))
-        .bind(ip_address)
-        .bind(opt_i64_field("cloudPlatformId"))
-        .bind(opt_str_field("cloudPlatformName"))
-        .bind(opt_str_field("zoneName"))
-        .bind(opt_str_field("contractName"))
-        .bind(application_id)
-        .bind(opt_str_field("applicationName"))
-        .bind(opt_str_field("projectName"))
-        .bind(opt_str_field("expireAt"))
-        .bind(&remark)
-        .bind(dept_id)
-        .bind(operator)
-        .bind(tenant.id())
-        .execute(&mut **tx)
-        .await
-        .map_err(|_| {
-            AppError::internal("failed to create cloud ledger row for delivered ticket")
-        })?;
+                str_field("ecsName")
+            };
+            let row_instance = instance_ids.get(index).cloned().unwrap_or_default();
+            let row_ip = ip_list.get(index).cloned().unwrap_or_default();
+            sqlx::query(
+                "INSERT INTO infra_cloud_resource
+                 (id, ecs_name, ecs_status, resource_id, cloud_region, cloud_category,
+                  customer_name, customer_user_id, instance_id, ecs_type, ecs_os,
+                  cpu_cores, memory_gb, system_disk, system_disk_size_gb, ip_address,
+                  cloud_platform_id, platform_name, zone_name,
+                  contract_name, application_id, application_name, project_name, expire_at,
+                  application_status, delivery_status, remarks, dept_id, creator, updater, tenant_id)
+                 VALUES (nextval('infra_cloud_resource_seq'), $1, $2, $3, $4, $5,
+                         $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                         $16, $17, $18, $19, $20, $21, $22, $23,
+                         '已批准', '已交付', $24, $25, $26, $26, $27)",
+            )
+            .bind(&row_name)
+            .bind(ecs_status)
+            // resource_id 缺省留空（不再用工单号冒充实例标识）。
+            .bind(&row_instance)
+            .bind(str_field("cloudRegion"))
+            .bind(str_field("cloudCategory"))
+            .bind(str_field("customerName"))
+            .bind(opt_i64_field("customerUserId"))
+            .bind(&row_instance)
+            .bind(str_field("ecsType"))
+            .bind(&ecs_os)
+            .bind(i32_field("cpuCores"))
+            .bind(i32_field("memoryGb"))
+            .bind(str_field("systemDisk"))
+            .bind(i32_field("systemDiskSizeGb"))
+            .bind(&row_ip)
+            .bind(opt_i64_field("cloudPlatformId"))
+            .bind(opt_str_field("cloudPlatformName"))
+            .bind(opt_str_field("zoneName"))
+            .bind(opt_str_field("contractName"))
+            .bind(application_id)
+            .bind(opt_str_field("applicationName"))
+            .bind(opt_str_field("projectName"))
+            .bind(opt_str_field("expireAt"))
+            .bind(&remark)
+            .bind(dept_id)
+            .bind(operator)
+            .bind(tenant.id())
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| {
+                AppError::internal("failed to create cloud ledger row for delivered ticket")
+            })?;
+        }
     }
     tracing::info!(
         ticket_id,

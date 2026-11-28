@@ -3787,6 +3787,39 @@
         }
       }
     },
+    "/infra/cloud-resource/export-excel": {
+      "get": {}
+    },
+    "/infra/cloud-resource/import-template": {
+      "get": {}
+    },
+    "/infra/cloud-resource/import": {
+      "post": {
+        "requestBody": {
+          "description": "multipart form data",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/infra/physical-resource/page": {
       "get": {
         "parameters": [
@@ -3950,6 +3983,72 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiResponse_for_null"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/physical-resource/export-excel": {
+      "get": {}
+    },
+    "/infra/physical-resource/import-template": {
+      "get": {}
+    },
+    "/infra/physical-resource/import": {
+      "post": {
+        "requestBody": {
+          "description": "multipart form data",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_AnyValue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/terminal/export-excel": {
+      "get": {}
+    },
+    "/infra/terminal/import-template": {
+      "get": {}
+    },
+    "/infra/terminal/import": {
+      "post": {
+        "requestBody": {
+          "description": "multipart form data",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_AnyValue"
                 }
               }
             }
@@ -4354,6 +4453,39 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiResponse_for_null"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/infra/business-application/export-excel": {
+      "get": {}
+    },
+    "/infra/business-application/import-template": {
+      "get": {}
+    },
+    "/infra/business-application/import": {
+      "post": {
+        "requestBody": {
+          "description": "multipart form data",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_for_AnyValue"
                 }
               }
             }
