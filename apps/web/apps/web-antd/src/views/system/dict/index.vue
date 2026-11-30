@@ -19,13 +19,13 @@ function handleDictTypeSelect(dictType: string) {
       <DocAlert title="字典管理" url="https://doc.iocoder.cn/system-dict/" />
     </template>
 
-    <div class="flex h-full">
+    <div class="flex h-full gap-4">
       <!-- 左侧字典类型列表 -->
-      <div class="w-1/2 pr-3">
+      <div class="w-1/2 min-w-0">
         <TypeGrid @select="handleDictTypeSelect" />
       </div>
       <!-- 右侧字典数据列表 -->
-      <div class="w-1/2">
+      <div class="w-1/2 min-w-0">
         <DataGrid :dict-type="searchDictType" />
       </div>
     </div>

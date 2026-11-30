@@ -59,18 +59,23 @@ export function updatePhysicalResource(
 export function deletePhysicalResource(id: number) {
   return infraDelete('physical-resource', id);
 }
+export function deletePhysicalResourceList(ids: number[]) {
+  return requestClient.delete(
+    `/infra/physical-resource/delete-list?ids=${ids.join(',')}`,
+  );
+}
 
-/** 导出物理资源（含部门路径，可编辑后直接再导入） */
+/** 导出物理资产（含部门路径，可编辑后直接再导入） */
 export function exportPhysicalResource() {
   return requestClient.download('/infra/physical-resource/export-excel');
 }
 
-/** 下载物理资源导入模板 */
+/** 下载物理资产导入模板 */
 export function importPhysicalResourceTemplate() {
   return requestClient.download('/infra/physical-resource/import-template');
 }
 
-/** 导入物理资源（仅新增；同名行失败回执；部门按路径绑定） */
+/** 导入物理资产（仅新增；同名行失败回执；部门按路径绑定） */
 export function importPhysicalResource(file: File) {
   return requestClient.upload('/infra/physical-resource/import', { file });
 }

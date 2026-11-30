@@ -12,7 +12,7 @@ defineOptions({
 });
 
 withDefaults(defineProps<Props>(), {
-  description: '是面向资产、CMDB、云资源与运维流程的一体化管理平台。',
+  description: '是面向资产、CMDB、云资产与运维流程的一体化管理平台。',
   name: 'RustSet',
   title: '关于项目',
 });

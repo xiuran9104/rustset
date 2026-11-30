@@ -111,6 +111,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'name', title: '名称', minWidth: 170 },
       { field: 'target', title: '目标', minWidth: 160 },
       { field: 'status', title: '状态', width: 100, slots: { default: 'status' } },
@@ -261,6 +263,7 @@ const [ResultGrid, resultGridApi] = useVbenVxeGrid({
   gridOptions: {
     columns: [
       { type: 'expand', width: 40, slots: { content: 'expand_content' } },
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'ip', title: 'IP', width: 140 },
       {
         field: 'registered',
@@ -423,8 +426,8 @@ async function handleBaseline() {
   <Page auto-content-height>
     <a-page-header
       title="资产核查"
-      sub-title="扫描结果对比资产台账与端口基线，仅对差异生成预警"
-      style="margin-bottom: 12px; padding: 0"
+      sub-title="扫描结果对比云资产/物理资产台账与端口基线，仅对差异生成预警"
+      style="margin-bottom: 16px; padding: 0"
     />
     <Grid table-title="核查任务">
       <template #toolbar-tools>
@@ -561,11 +564,11 @@ async function handleBaseline() {
                   {
                     label: '确认基线',
                     type: 'link',
-                    auth: ['infra:asset:update'],
+                    auth: ['infra:task:update'],
                     disabled: !row.registered,
                     tooltip: row.registered
                       ? '确认该 IP 允许开放的端口基线'
-                      : '请先在资产台账登记该 IP',
+                      : '请先在云资产/物理资产台账登记该 IP',
                     onClick: openBaseline.bind(null, row),
                   },
                 ]"
@@ -576,7 +579,7 @@ async function handleBaseline() {
             <div class="result-detail">
               <div class="detail-block">
                 <div class="block-title">差异明细</div>
-                <span v-if="row.differences.length === 0" class="no-diff">无差异，资产台账与端口基线均匹配</span>
+                <span v-if="row.differences.length === 0" class="no-diff">无差异，台账与端口基线均匹配</span>
                 <ul v-else class="diff-list">
                   <li v-for="(diff, index) in row.differences" :key="index">
                     <a-tag :color="sevColor[diff.severity] || 'default'">{{ diff.severity }}</a-tag>

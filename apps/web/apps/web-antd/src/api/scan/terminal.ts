@@ -14,3 +14,10 @@ export function importTerminalTemplate() {
 export function importTerminal(file: File) {
   return requestClient.upload('/infra/terminal/import', { file });
 }
+
+/** 批量删除终端 */
+export function deleteTerminalList(ids: number[]) {
+  return requestClient.delete(
+    `/infra/terminal/delete-list?ids=${ids.join(',')}`,
+  );
+}

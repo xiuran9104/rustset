@@ -20,7 +20,7 @@ pub(crate) const GLOBAL_TABLES: &[&str] = &[
 pub(crate) const TENANT_TABLES: &[&str] = &[
     "infra_application_endpoint",
     "infra_approval_rule",
-    "infra_asset",
+    "infra_asset_segment",
     "infra_business_application",
     "infra_cloud_asset",
     "infra_cloud_platform",
@@ -69,7 +69,7 @@ mod tests {
                 .iter()
                 .all(|table| !TENANT_TABLES.contains(table))
         );
-        assert_eq!(scope_for("infra_asset"), Some(ResourceScope::Tenant));
+        assert_eq!(scope_for("infra_asset_segment"), Some(ResourceScope::Tenant));
         assert_eq!(scope_for("infra_config"), Some(ResourceScope::Global));
     }
 }

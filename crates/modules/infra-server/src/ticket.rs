@@ -415,7 +415,7 @@ pub(crate) async fn approve_core(
         return Err(AppError::bad_request("只能审批待审批状态的工单"));
     }
     // 变更/停机/回收类工单审批通过即执行完成，并回写目标资源状态；
-    // 云资源新建进入开通（provision），物理资源新建直接进入待交付。
+    // 云资产新建进入开通（provision），物理资产新建直接进入待交付。
     let new_status = if !approved {
         "rejected"
     } else {
@@ -494,8 +494,8 @@ async fn approve(
 }
 
 /// 审批通过后的流转去向：
-/// - 云资源新建 → pending_provision（走 OpenTofu 开通）
-/// - 物理资源新建 → pending_delivery（无开通环节，等待上架交付）
+/// - 云资产新建 → pending_provision（走 OpenTofu 开通）
+/// - 物理资产新建 → pending_delivery（无开通环节，等待上架交付）
 /// - 既有资源工单（变更/停机/回收）→ delivered（执行完成并回写台账）
 pub(crate) fn approved_next_status(ticket: &Value) -> &'static str {
     let ticket_type = ticket
@@ -512,7 +512,7 @@ pub(crate) fn approved_next_status(ticket: &Value) -> &'static str {
 }
 
 /// 闭环回写：针对既有资源的工单审批通过后，把台账行的状态推进到位。
-/// - 停机：云资源 → 已停止，物理资源 → offline
+/// - 停机：云资产 → 已停止，物理资产 → offline
 /// - 回收：两类资源 → retired（已退役）
 /// - 变更：只修改配置，不改状态（变更内容记录在工单上）
 async fn provision(

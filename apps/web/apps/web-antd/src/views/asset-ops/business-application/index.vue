@@ -32,7 +32,7 @@ interface App {
   status?: number;
 }
 
-/* ---------- 参考数据：用户（负责人映射 + 表单下拉）、云/物理资源（计数列） ---------- */
+/* ---------- 参考数据：用户（负责人映射 + 表单下拉）、云/物理资产（计数列） ---------- */
 const users = ref<SystemUserApi.User[]>([]);
 const cloudResources = ref<{ application_id?: number }[]>([]);
 const physicalResources = ref<{ application_id?: number }[]>([]);
@@ -110,6 +110,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
       { type: 'seq', title: '序号', width: 50 },
       { field: 'name', title: '名称' },
       {
@@ -124,8 +125,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
         width: 110,
         slots: { default: 'owner' },
       },
-      { title: '云资源', width: 85, slots: { default: 'cloudCount' } },
-      { title: '物理资源', width: 85, slots: { default: 'physicalCount' } },
+      { title: '云资产', width: 85, slots: { default: 'cloudCount' } },
+      { title: '物理资产', width: 85, slots: { default: 'physicalCount' } },
       { field: 'description', title: '描述' },
       {
         field: 'action',
@@ -222,7 +223,7 @@ async function addEp() {
 <template>
   <Page auto-content-height>
     <div class="flex h-full w-full">
-      <Card class="mr-4 h-full w-1/6">
+      <Card class="mr-6 h-full w-1/6">
         <DeptTreeSelect @select="handleDeptSelect" />
         <a-tag
           v-if="unassignedOnly"
@@ -244,10 +245,18 @@ async function addEp() {
         </a-button>
       </Card>
       <div class="w-5/6">
-        <a-tabs v-model:active-key="activeTab" size="small" @change="gridApi.query()">
-          <a-tab-pane key="active" tab="在用" />
-          <a-tab-pane key="archived" tab="已归档" />
-        </a-tabs>
+        <div
+          style="background: var(--ant-color-bg-container); border-radius: 8px; margin-bottom: 16px; padding: 8px 16px 0"
+        >
+          <a-tabs
+            v-model:active-key="activeTab"
+            size="small"
+            @change="gridApi.query()"
+          >
+            <a-tab-pane key="active" tab="在用" />
+            <a-tab-pane key="archived" tab="已归档" />
+          </a-tabs>
+        </div>
         <Grid table-title="业务应用">
       <template #toolbar-tools>
         <TableAction

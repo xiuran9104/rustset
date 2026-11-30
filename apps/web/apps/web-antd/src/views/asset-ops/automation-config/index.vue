@@ -50,7 +50,7 @@ const scopeSaving = ref(false);
 const scopeForm = ref({ configId: 0, endpoint: '', policyGroup: '', vendor: 'dry_run' });
 
 const typeLabels: Record<string, string> = {
-  cloud_provision: '云资源自动化',
+  cloud_provision: '云资产自动化',
   firewall_provision: '防火墙策略自动化',
 };
 
@@ -72,6 +72,8 @@ const resultLabels: Record<string, string> = {
 const [ConfigGrid, configGridApi] = useVbenVxeGrid({
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'automation_type', title: '自动化类型', width: 180, slots: { default: 'type' } },
       { field: 'enabled', title: '开关', width: 100, slots: { default: 'enabled' } },
       { field: 'reconcile', title: '策略对账', width: 100, slots: { default: 'reconcile' } },
@@ -110,6 +112,7 @@ const [ConfigGrid, configGridApi] = useVbenVxeGrid({
 const [AuditGrid] = useVbenVxeGrid({
   gridOptions: {
     columns: [
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'create_time', title: '时间', width: 170 },
       { field: 'automation_type', title: '类型', width: 140, slots: { default: 'type' } },
       { field: 'ticket_id', title: '工单', width: 70 },

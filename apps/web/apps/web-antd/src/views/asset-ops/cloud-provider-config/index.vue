@@ -143,7 +143,7 @@ async function handleDelete(r:Config) {
 
 <template>
   <Page auto-content-height>
-    <a-page-header title="云厂商对接" sub-title="管理云平台的接口凭据并测试连接" style="margin-bottom:12px;padding:0" />
+    <a-page-header title="云厂商对接" sub-title="管理云平台的接口凭据并测试连接" style="margin-bottom:16px;padding:0" />
     <Grid table-title="云厂商对接">
       <template #toolbar-tools>
         <TableAction

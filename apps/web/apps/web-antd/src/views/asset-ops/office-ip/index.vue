@@ -330,6 +330,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'title', title: '申报', minWidth: 180 },
       { field: 'applicant', title: '申报人', width: 100, slots: { default: 'applicant' } },
       { field: 'department', title: '部门', minWidth: 110 },
@@ -478,7 +480,7 @@ async function submitChange() {
     <a-page-header
       title="办公网 IP 申报"
       sub-title="终端入网登记 · 审批 → 配置（分配IP）→ 交付（开通确认）"
-      style="padding: 0; margin-bottom: 8px"
+      style="padding: 0; margin-bottom: 16px"
     />
       <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
         <a-tab-pane v-for="tab in tabs" :key="tab.key">

@@ -32,7 +32,7 @@ interface Option {
   label: string;
 }
 
-/* ---------- 参考数据：云资源区（所属资源区映射列 + 弹窗下拉） ---------- */
+/* ---------- 参考数据：云资产区（所属资源区映射列 + 弹窗下拉） ---------- */
 const zones = ref<Option[]>([]);
 const rawZones = ref<CloudZone[]>([]);
 async function loadReference() {
@@ -92,7 +92,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
       { field: 'platform_code', title: '平台编码' },
       {
         field: 'zone_id',
-        title: '所属云资源区',
+        title: '所属云资产区',
         slots: { default: 'zone' },
       },
       { field: 'description', title: '描述' },
@@ -116,7 +116,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
 onMounted(() => {
   void loadReference();
 });
-// keep-alive 标签页切回时刷新，云资源区在其他页面增改后下拉不会过期
+// keep-alive 标签页切回时刷新，云资产区在其他页面增改后下拉不会过期
 onActivated(() => {
   gridApi.query();
   void loadReference();
@@ -136,7 +136,7 @@ async function openCreate() {
   // 页面是 keep-alive 缓存的，资源区可能在别的标签页刚创建，先重新拉取再校验
   await loadReference();
   if (zones.value.length === 0) {
-    message.warning('请先为服务商创建云资源区');
+    message.warning('请先为服务商创建云资产区');
     return;
   }
   editingId.value = undefined;
@@ -156,7 +156,7 @@ async function openEdit(row: Platform) {
 }
 async function handleSubmit() {
   if (!form.value.zone_id) {
-    message.warning('请选择云资源区');
+    message.warning('请选择云资产区');
     return;
   }
   if (editingId.value) {
@@ -180,8 +180,8 @@ async function handleDelete(row: Platform) {
   <Page auto-content-height>
     <a-page-header
       title="云平台管理"
-      sub-title="管理各云资源区下的云平台"
-      style="margin-bottom: 12px; padding: 0"
+      sub-title="管理各云资产区下的云平台"
+      style="margin-bottom: 16px; padding: 0"
     />
     <Grid table-title="云平台">
       <template #toolbar-tools>
@@ -241,13 +241,13 @@ async function handleDelete(row: Platform) {
         <a-form-item label="编码" required
           ><a-input v-model:value="form.platform_code" placeholder="gov-production"
         /></a-form-item>
-        <a-form-item label="所属云资源区" required
+        <a-form-item label="所属云资产区" required
           ><a-select
             v-model:value="form.zone_id"
             :options="
               zones.map((v) => ({ value: v.id, label: v.label }))
             "
-            placeholder="请选择服务商下的云资源区"
+            placeholder="请选择服务商下的云资产区"
         /></a-form-item>
         <a-form-item label="描述"
           ><a-textarea v-model:value="form.description"

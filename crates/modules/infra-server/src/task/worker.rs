@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{FromRow};
+use sqlx::{FromRow, Row};
 use rustset_framework_database::{BindIn, DbPool, expand_in_placeholders};
 use chrono::{TimeDelta, Utc};
 use std::{net::IpAddr, sync::Arc, time::Duration};
@@ -372,9 +372,9 @@ async fn execute_scan(
         if ip_open {
             found_assets += 1;
         }
-        if job.task_kind == "asset_discovery" {
-            save_discovered_asset(pool, job, ip, &open_ports).await?;
-        }
+        // 扫描观测写台账（0092-0094）：scan/asset_discovery 统一走台账
+        // upsert（每个目标 IP 都按网段归类，infra_asset 不再写入）。
+        upsert_ledger_asset(pool, job, ip, &open_ports).await?;
     }
     // With no observed keys the old `NOT (key = ANY('{}'))` resolved every
     // matching row; an empty NOT IN list would instead match none, so the
@@ -404,38 +404,309 @@ async fn execute_scan(
     Ok((found_assets, found_risks))
 }
 
-async fn save_discovered_asset(
+/// 部门深度表（同租户部门平表逐层上溯，量级小）；未登记/悬空按 0 层。
+async fn load_dept_depths(
+    pool: &DbPool,
+    tenant_id: i64,
+) -> std::collections::HashMap<i64, i32> {
+    let mut depths = std::collections::HashMap::new();
+    let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, parent_id FROM system_dept WHERE tenant_id=$1 AND deleted=0",
+    )
+    .bind(tenant_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (id, parent) in &rows {
+        let mut depth = 0i32;
+        let mut cur = *parent;
+        for _ in 0..16 {
+            match cur {
+                Some(pid) if pid > 0 => {
+                    depth += 1;
+                    match rows.iter().find(|(row_id, _)| row_id == &pid) {
+                        Some((_, grand)) => cur = *grand,
+                        None => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+        depths.insert(*id, depth);
+    }
+    depths
+}
+
+/// 未归类地址风险闭环：IP 被归类（配了网段或登记台账）后自动关闭。
+async fn resolve_unknown_ip_risk(
+    pool: &DbPool,
+    tenant_id: i64,
+    ip_text: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE infra_risk SET status='resolved', update_time=now()
+         WHERE tenant_id=$1 AND inspection_key=$2
+           AND status NOT IN ('ignored','false_positive','resolved')",
+    )
+    .bind(tenant_id)
+    .bind(format!("unknown_ip:{ip_text}"))
+    .execute(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// 未归类地址：不在任何已配置网段 → 中危风险（去重键 unknown_ip:{ip}，
+/// 重复扫描不重开已忽略/误报的条目；归类后由 resolve_unknown_ip_risk 闭环）。
+async fn save_unknown_ip_risk(
+    pool: &DbPool,
+    job: &Job,
+    ip_text: &str,
+) -> Result<(), String> {
+    let key = format!("unknown_ip:{ip_text}");
+    sqlx::query(
+        "INSERT INTO infra_risk
+            (id,asset_ip,port,severity,description,solution,status,inspection_key,tenant_id,source_type)
+         VALUES($1,$2,0,'Medium',$3,$4,'open',$5,$6,'scan_task')
+         ON CONFLICT(tenant_id,inspection_key)
+             WHERE deleted=0 AND inspection_key IS NOT NULL
+         DO UPDATE SET description=EXCLUDED.description,
+             status=CASE WHEN infra_risk.status IN ('ignored','false_positive') THEN infra_risk.status ELSE 'open' END,
+             update_time=now()",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(ip_text)
+    .bind(format!("扫描发现未归类地址 {ip_text}：不在任何已配置资产网段内"))
+    .bind("核实来源：在资产网段中补充该地址所属网段，或在台账中登记为云资产/物理资产/终端")
+    .bind(&key)
+    .bind(job.tenant_id)
+    .execute(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    crate::workflow::trigger_by_event(
+        pool,
+        job.tenant_id,
+        "风险新增",
+        "risk",
+        &key,
+        serde_json::json!({
+            "inspectionKey": key,
+            "taskId": job.id,
+            "assetIp": ip_text,
+            "port": 0,
+        }),
+    ).await;
+    Ok(())
+}
+
+/// 扫描观测写台账（0092-0094）：按 IP 命中已有云/物理资产则只刷新
+/// ports/last_scanned；未命中则对资产网段池（infra_asset_segment）做最长
+/// 前缀匹配归类，命中云/物理段自动建「未分配」行（部门空，人工认领）；
+/// 网段也未命中不建行（仅计任务 foundAssets）。IPv6 不做网段归类
+/// （与 CMDB 网络区域的前缀匹配口径一致）。
+async fn upsert_ledger_asset(
     pool: &DbPool,
     job: &Job,
     ip: IpAddr,
     open_ports: &[i32],
 ) -> Result<(), String> {
-    let ip = ip.to_string();
+    let ip_text = ip.to_string();
     let ports = serde_json::to_string(open_ports).map_err(|error| error.to_string())?;
-    let name = if open_ports.is_empty() {
-        format!("Host {ip}")
-    } else {
-        format!("Discovered {ip}")
-    };
-    sqlx::query(
-        "INSERT INTO infra_asset
-            (name,ip,zone,ports,last_scanned,created_by,updated_by,creator,updater,tenant_id)
-         VALUES($1,$2,'discovered',$3,$6,$4,$4,$4,$4,$5)
-         ON CONFLICT(tenant_id,ip) WHERE deleted=0 AND tenant_id IS NOT NULL
-         DO UPDATE SET ports=EXCLUDED.ports,last_scanned=EXCLUDED.last_scanned,
-             updated_by=EXCLUDED.updated_by,updater=EXCLUDED.updater,update_time=now(),
-             device_type=CASE WHEN infra_asset.device_type IS NULL OR infra_asset.device_type=''
-                 THEN 'network' ELSE infra_asset.device_type END",
+    let last_scanned = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    // 已登记：云资产主用 IP / 物理资产管理与业务 IP。
+    let cloud_hit = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM infra_cloud_resource
+         WHERE tenant_id=$1 AND ip_address=$2 AND deleted=0 LIMIT 1",
     )
-    .bind(name)
-    .bind(ip)
-    .bind(ports)
-    .bind(&job.created_by)
     .bind(job.tenant_id)
-    .bind(Utc::now().format("%Y-%m-%d %H:%M:%S").to_string())
-    .execute(pool)
+    .bind(&ip_text)
+    .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
+    let target = if let Some(id) = cloud_hit {
+        Some((id, "infra_cloud_resource"))
+    } else {
+        let physical_hit = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM infra_physical_resource
+             WHERE tenant_id=$1 AND deleted=0
+               AND (management_ip=$2 OR business_ip=$2) LIMIT 1",
+        )
+        .bind(job.tenant_id)
+        .bind(&ip_text)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        physical_hit.map(|id| (id, "infra_physical_resource"))
+    };
+    if let Some((id, table)) = target {
+        resolve_unknown_ip_risk(pool, job.tenant_id, &ip_text).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET ports=$2, last_scanned=$3, updater=$4, update_time=now()
+             WHERE id=$1"
+        )))
+        .bind(id)
+        .bind(&ports)
+        .bind(&last_scanned)
+        .bind(&job.created_by)
+        .execute(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    // 新发现：资产网段池最长前缀匹配（仅 IPv4）。
+    let IpAddr::V4(v4) = ip else {
+        return Ok(());
+    };
+    // 范围制匹配（0095）：网段以数值起止存储，支持单 IP/CIDR/范围表达式；
+    // 多段命中时取跨度最小（最具体）者。
+    // 网段池匹配 + 部门归属：命中最具体网段时继承其绑定部门
+    // （dept_id 为空的网段只做平面归类，不归属部门）。
+    let segments = sqlx::query(
+        "SELECT asset_type, start_ip, end_ip, dept_id FROM infra_asset_segment
+         WHERE tenant_id=$1 AND deleted=0
+           AND start_ip IS NOT NULL AND end_ip IS NOT NULL",
+    )
+    .bind(job.tenant_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let ip_num = u32::from(v4) as i64;
+    let mut matches: Vec<(i64, String, Option<i64>)> = Vec::new();
+    for row in &segments {
+        let asset_type: String = row.get("asset_type");
+        let start: i64 = row.get("start_ip");
+        let end: i64 = row.get("end_ip");
+        let dept_id: Option<i64> = row.get("dept_id");
+        if start <= ip_num && ip_num <= end {
+            matches.push((end - start, asset_type, dept_id));
+        }
+    }
+    if matches.is_empty() {
+        // 不在任何已配置网段：进风险管理（中危），归类后自动闭环。
+        save_unknown_ip_risk(pool, job, &ip_text).await?;
+        return Ok(());
+    }
+    // 最具体优先：跨度最小者胜；等跨度（父/子同段多级绑定时）取部门链
+    // 更深（更具体）的一级，保证层级归属确定性。
+    let dept_depths = load_dept_depths(pool, job.tenant_id).await;
+    let depth_of = |dept: &Option<i64>| -> i32 {
+        match dept {
+            Some(id) => dept_depths.get(id).copied().unwrap_or(0),
+            None => -1,
+        }
+    };
+    let mut best = matches[0].clone();
+    for candidate in matches.iter().skip(1) {
+        let best_depth = depth_of(&best.2);
+        let cand_depth = depth_of(&candidate.2);
+        if candidate.0 < best.0 || (candidate.0 == best.0 && cand_depth > best_depth) {
+            best = candidate.clone();
+        }
+    }
+    let (_, asset_type, segment_dept_id) = best;
+    // 办公网段：已申报终端（IP 分配记录/终端行可对上）不动；未申报终端
+    // 建 status='unregistered' 行（扫描拿不到 MAC，记 UNREG-{ip} 合成值，
+    // 同 IP 重扫按 ip+status 去重），终端页「未申报」页签可筛选、人工核实。
+    if asset_type == "office" {
+        let known = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM infra_terminal
+             WHERE tenant_id=$1 AND deleted=0 AND status <> 'unregistered'
+               AND ip_address=$2 LIMIT 1",
+        )
+        .bind(job.tenant_id)
+        .bind(&ip_text)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if known.is_some() {
+            resolve_unknown_ip_risk(pool, job.tenant_id, &ip_text).await?;
+            return Ok(());
+        }
+        let unregistered = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM infra_terminal
+             WHERE tenant_id=$1 AND deleted=0 AND status='unregistered'
+               AND ip_address=$2 LIMIT 1",
+        )
+        .bind(job.tenant_id)
+        .bind(&ip_text)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Some(id) = unregistered {
+            sqlx::query(
+                "UPDATE infra_terminal SET update_time=now(), updater=$2 WHERE id=$1",
+            )
+            .bind(id)
+            .bind(&job.created_by)
+            .execute(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            resolve_unknown_ip_risk(pool, job.tenant_id, &ip_text).await?;
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT INTO infra_terminal
+                (mac_address, hostname, device_type, ip_address, network_zone,
+                 status, creator, updater, tenant_id)
+             VALUES ($1,$2,'unknown',$3,'office','unregistered',$4,$4,$5)",
+        )
+        .bind(format!("UNREG-{ip_text}"))
+        .bind(format!("未申报终端 {ip_text}"))
+        .bind(&ip_text)
+        .bind(&job.created_by)
+        .bind(job.tenant_id)
+        .execute(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        resolve_unknown_ip_risk(pool, job.tenant_id, &ip_text).await?;
+        return Ok(());
+    }
+    let name = if open_ports.is_empty() {
+        format!("Host {ip_text}")
+    } else {
+        format!("Discovered {ip_text}")
+    };
+    if asset_type == "cloud" {
+        sqlx::query(
+            "INSERT INTO infra_cloud_resource
+                (ecs_name, ecs_status, cloud_region, cloud_category, ip_address, ports,
+                 last_scanned, customer_name, application_status, delivery_status,
+                 creator, updater, tenant_id, dept_id)
+             VALUES ($1,'运行中','','',$2,$3,$4,'扫描发现','待审核','待交付',$5,$5,$6,$7)",
+        )
+        .bind(&name)
+        .bind(&ip_text)
+        .bind(&ports)
+        .bind(&last_scanned)
+        .bind(&job.created_by)
+        .bind(job.tenant_id)
+        .bind(segment_dept_id)
+        .execute(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        resolve_unknown_ip_risk(pool, job.tenant_id, &ip_text).await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO infra_physical_resource
+                (ecs_name, ecs_status, cloud_region, cloud_category, customer_name,
+                 management_ip, deployment_type, ports, last_scanned, creator, updater,
+                 tenant_id, dept_id)
+             VALUES ($1,'available','','','扫描发现',$2,'standalone',$3,$4,$5,$5,$6,$7)",
+        )
+        .bind(&name)
+        .bind(&ip_text)
+        .bind(&ports)
+        .bind(&last_scanned)
+        .bind(&job.created_by)
+        .bind(job.tenant_id)
+        .bind(segment_dept_id)
+        .execute(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        resolve_unknown_ip_risk(pool, job.tenant_id, &ip_text).await?;
+    }
     Ok(())
 }
 

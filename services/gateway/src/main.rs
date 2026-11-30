@@ -128,7 +128,7 @@ async fn main() -> anyhow::Result<()> {
         info: Info {
             title: "RustSet Gateway API".to_string(),
             description: Some(
-                "RustSet 资产、CMDB、云资源、运维与 AI 管理接口。\
+                "RustSet 资产、CMDB、云资产、运维与 AI 管理接口。\
                  文档由 aide 从路由与处理器类型推导生成，请求/响应结构以实际实现为准。"
                     .to_string(),
             ),

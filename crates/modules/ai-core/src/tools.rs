@@ -141,7 +141,7 @@ pub async fn execute(
             Ok(serde_json::to_string(&json!({"instances": list})).unwrap())
         }
         "asset_query" => {
-            require(user, "infra:asset:query").map_err(|error| error.message().to_owned())?;
+            require(user, "infra:cloud-resource:query").map_err(|error| error.message().to_owned())?;
             let tenant =
                 TenantContext::from_user(user).map_err(|error| error.message().to_owned())?;
             let keyword = args.get("keyword").and_then(Value::as_str).unwrap_or("");
@@ -151,12 +151,13 @@ pub async fn execute(
                 .unwrap_or(10)
                 .clamp(1, 20);
             let rows = sqlx::query(
-                "SELECT name, ip, zone, device_type, os, owner, organization_name,
-                        application_name, classified_protection_level, status
-                 FROM infra_asset
-                 WHERE tenant_id=$3 AND deleted=0 AND ($1::text = '' OR UPPER(name) LIKE UPPER('%'||$1||'%') OR UPPER(ip) LIKE UPPER('%'||$1||'%')
-                                      OR UPPER(coalesce(organization_name,'')) LIKE UPPER('%'||$1||'%')
-                                      OR UPPER(coalesce(application_name,'')) LIKE UPPER('%'||$1||'%'))
+                "SELECT ecs_name AS name, ip_address AS ip, ecs_os AS os,
+                        application_name, classified_protection_level
+                 FROM infra_cloud_resource
+                 WHERE tenant_id=$3 AND deleted=0
+                   AND ($1::text = '' OR UPPER(ecs_name) LIKE UPPER('%'||$1||'%')
+                        OR UPPER(ip_address) LIKE UPPER('%'||$1||'%')
+                        OR UPPER(coalesce(application_name,'')) LIKE UPPER('%'||$1||'%'))
                  ORDER BY id DESC LIMIT $2",
             )
             .bind(keyword)
@@ -167,15 +168,11 @@ pub async fn execute(
             .map_err(|e| e.to_string())?;
             let list: Vec<Value> = rows
                 .iter()
-                .map(|r| json!({"name": r.get::<String,_>("name"), "ip": r.get::<String,_>("ip"),
-                                "zone": r.get::<String,_>("zone"),
-                                "deviceType": r.get::<Option<String>,_>("device_type"),
+                .map(|r| json!({"assetType": "cloud",
+                                "name": r.get::<String,_>("name"), "ip": r.get::<String,_>("ip"),
                                 "os": r.get::<Option<String>,_>("os"),
-                                "owner": r.get::<Option<String>,_>("owner"),
-                                "organization": r.get::<Option<String>,_>("organization_name"),
                                 "application": r.get::<Option<String>,_>("application_name"),
-                                "mlpsLevel": r.get::<Option<String>,_>("classified_protection_level"),
-                                "status": r.get::<i16,_>("status")}))
+                                "mlpsLevel": r.get::<Option<String>,_>("classified_protection_level")}))
                 .collect();
             Ok(serde_json::to_string(&json!({"assets": list})).unwrap())
         }

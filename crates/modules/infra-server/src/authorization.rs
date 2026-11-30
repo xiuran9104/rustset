@@ -38,18 +38,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/approval-rule/delete",
         Some("infra:approval-rule:delete"),
     ),
-    ("DELETE", "/infra/asset/delete", Some("infra:asset:delete")),
     (
         "DELETE",
-        "/infra/asset/delete-list",
-        Some("infra:asset:delete"),
+        "/infra/asset-segment/delete",
+        Some("infra:asset-segment:delete"),
     ),
-    (
-        "DELETE",
-        "/infra/asset/{id}/port/{port}",
-        Some("infra:asset:update"),
-    ),
-    (
+(
         "DELETE",
         "/infra/business-application/delete",
         Some("infra:business-application:delete"),
@@ -288,16 +282,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/approval-rule/page",
         Some("infra:approval-rule:query"),
     ),
-    ("GET", "/infra/asset/export-csv", Some("infra:asset:query")),
-    ("GET", "/infra/asset/get", Some("infra:asset:query")),
-    (
+        (
         "GET",
-        "/infra/asset/import-template",
-        Some("infra:asset:create"),
+        "/infra/asset-segment/list",
+        Some("infra:asset-segment:query"),
     ),
-    ("GET", "/infra/asset/list", Some("infra:asset:query")),
-    ("GET", "/infra/asset/page", Some("infra:asset:query")),
-    (
+(
         "GET",
         "/infra/automation-audit/page",
         Some("infra:automation-config:query"),
@@ -403,6 +393,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/cloud-resource/import-template",
         Some("infra:cloud-resource:query"),
     ),
+        (
+        "GET",
+        "/infra/cloud-resource/ip/list",
+        Some("infra:cloud-resource:query"),
+    ),
 (
         "GET",
         "/infra/cloud-resource/list",
@@ -500,7 +495,7 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
     (
         "GET",
         "/infra/inspection/baseline",
-        Some("infra:asset:query"),
+        Some("infra:task:query"),
     ),
     ("GET", "/infra/inspection/list", Some("infra:task:query")),
     ("GET", "/infra/inspection/results", Some("infra:task:query")),
@@ -586,6 +581,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         (
         "GET",
         "/infra/physical-resource/import-template",
+        Some("infra:physical-resource:query"),
+    ),
+        (
+        "GET",
+        "/infra/physical-resource/ip/list",
         Some("infra:physical-resource:query"),
     ),
 (
@@ -687,20 +687,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/approval-rule/create",
         Some("infra:approval-rule:create"),
     ),
-    ("POST", "/infra/asset/create", Some("infra:asset:create")),
-    ("POST", "/infra/asset/discover", Some("infra:asset:update")),
-    (
+            (
         "POST",
-        "/infra/asset/import-csv",
-        Some("infra:asset:create"),
+        "/infra/asset-segment/create",
+        Some("infra:asset-segment:create"),
     ),
-    ("POST", "/infra/asset/sync-cmdb", Some("infra:asset:update")),
-    (
-        "POST",
-        "/infra/asset/{id}/port/add",
-        Some("infra:asset:update"),
-    ),
-    (
+(
         "POST",
         "/infra/automation-config/test-connection",
         Some("infra:automation-config:update"),
@@ -907,13 +899,12 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "/infra/approval-rule/update",
         Some("infra:approval-rule:update"),
     ),
-    ("PUT", "/infra/asset/update", Some("infra:asset:update")),
-    (
+            (
         "PUT",
-        "/infra/asset/{id}/port/{port}",
-        Some("infra:asset:update"),
+        "/infra/asset-segment/update",
+        Some("infra:asset-segment:update"),
     ),
-    (
+(
         "PUT",
         "/infra/automation-config/update",
         Some("infra:automation-config:update"),
@@ -942,6 +933,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "PUT",
         "/infra/cloud-provider-config/update",
         Some("infra:cloud-provider-config:update"),
+    ),
+    (
+        "PUT",
+        "/infra/cloud-resource/ip/replace",
+        Some("infra:cloud-resource:update"),
     ),
     (
         "PUT",
@@ -979,7 +975,7 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
     (
         "PUT",
         "/infra/inspection/baseline",
-        Some("infra:asset:update"),
+        Some("infra:task:update"),
     ),
     (
         "PUT",
@@ -1003,6 +999,11 @@ static ROUTE_PERMISSIONS: &[(&str, &str, Option<&str>)] = &[
         "PUT",
         "/infra/network-zone/update",
         Some("infra:network-zone:update"),
+    ),
+    (
+        "PUT",
+        "/infra/physical-resource/ip/replace",
+        Some("infra:physical-resource:update"),
     ),
     (
         "PUT",
@@ -1099,7 +1100,7 @@ mod tests {
 
     #[test]
     fn registry_covers_every_entry_with_sorted_keys() {
-        assert_eq!(ROUTE_PERMISSIONS.len(), 263);
+        assert_eq!(ROUTE_PERMISSIONS.len(), 256);
         for window in ROUTE_PERMISSIONS.windows(2) {
             assert!(
                 (window[0].0, window[0].1) < (window[1].0, window[1].1),
@@ -1115,14 +1116,6 @@ mod tests {
         assert_eq!(
             required_permission("GET", "/infra/config/page"),
             Some(Some("infra:config:query"))
-        );
-        assert_eq!(
-            required_permission("DELETE", "/infra/asset/{id}/port/{port}"),
-            Some(Some("infra:asset:update"))
-        );
-        assert_eq!(
-            required_permission("POST", "/infra/asset/sync-cmdb"),
-            Some(Some("infra:asset:update"))
         );
         assert_eq!(
             required_permission("POST", "/infra/resource-ticket/{id}/approve"),
@@ -1142,7 +1135,7 @@ mod tests {
         );
         assert_eq!(
             required_permission("PUT", "/infra/inspection/baseline"),
-            Some(Some("infra:asset:update"))
+            Some(Some("infra:task:update"))
         );
         assert_eq!(
             required_permission("GET", "/infra/network-policy/page"),

@@ -1,7 +1,7 @@
 {
   "name": "rustset-web",
   "version": "5.7.0",
-  "description": "RustSet 资产、CMDB、云资源与运维管理平台前端工程",
+  "description": "RustSet 资产、CMDB、云资产与运维管理平台前端工程",
   "private": true,
   "keywords": [
     "monorepo",

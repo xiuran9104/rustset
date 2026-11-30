@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::warn;
 
-mod asset_cmdb_sync;
 pub(crate) mod automation;
 mod authorization;
 mod excel;
@@ -2003,8 +2002,6 @@ mod api_contract_tests {
             "ScanTaskResponse",
             "RunInspectionRequest",
             "InspectionResultResponse",
-            "DiscoverAssetsRequest",
-            "DiscoverAssetsResponse",
             "CreateResourceTicketRequest",
             "UpdateResourceTicketRequest",
             "CreateNetworkZoneRequest",

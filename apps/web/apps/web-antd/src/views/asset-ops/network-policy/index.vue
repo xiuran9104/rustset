@@ -15,6 +15,7 @@ import { getBusinessApplicationList } from '#/api/scan/business-application';
 import {
   createNetworkPolicy,
   deleteNetworkPolicy,
+  deleteNetworkPolicyList,
   downloadNetworkPolicyImportTemplate,
   exportNetworkPolicyCsv,
   getNetworkPolicyList,
@@ -96,6 +97,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
       { type: 'seq', title: '序号', width: 50 },
       { field: 'application_id', title: '归属应用', minWidth: 110, slots: { default: 'application' } },
       { field: 'firewall_name', title: '防火墙', minWidth: 100 },
@@ -127,8 +129,30 @@ const [Grid, gridApi] = useVbenVxeGrid({
     rowConfig: { keyField: 'id', isHover: true },
     toolbarConfig: { refresh: true, search: true },
   } as VxeTableGridOptions<NetworkPolicy>,
-  gridEvents: {},
+  gridEvents: {
+    checkboxAll: handleRowCheckboxChange,
+    checkboxChange: handleRowCheckboxChange,
+  },
 });
+
+/* ---------- 批量删除：勾选行 + 工具栏按钮（权限同单行删除） ---------- */
+const checkedIds = ref<number[]>([]);
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: NetworkPolicy[];
+}) {
+  checkedIds.value = records
+    .map((row) => row.id)
+    .filter((id): id is number => !!id);
+}
+async function handleDeleteBatch() {
+  if (checkedIds.value.length === 0) return;
+  await deleteNetworkPolicyList(checkedIds.value);
+  message.success('已删除');
+  checkedIds.value = [];
+  gridApi.query();
+}
 
 onMounted(() => {
   void loadApplications();
@@ -221,7 +245,7 @@ function openTicket(row: NetworkPolicy) {
     <a-page-header
       title="网络策略台账"
       sub-title="防火墙开通与交付记录（来源：资产采集表·网络策略排查整改表）"
-      style="margin-bottom: 12px; padding: 0"
+      style="margin-bottom: 16px; padding: 0"
     />
     <a-tabs v-model:active-key="activeTab" size="small" @change="gridApi.query()">
       <a-tab-pane key="active" tab="在用" />
@@ -260,6 +284,18 @@ function openTicket(row: NetworkPolicy) {
                 icon: ACTION_ICON.DOWNLOAD,
                 auth: ['infra:network-policy:create'],
                 onClick: handleTemplate,
+              },
+              {
+                label: '批量删除',
+                type: 'primary',
+                danger: true,
+                icon: ACTION_ICON.DELETE,
+                disabled: checkedIds.length === 0,
+                auth: ['infra:network-policy:delete'],
+                popConfirm: {
+                  title: `确认删除选中的 ${checkedIds.length} 条策略?`,
+                  confirm: handleDeleteBatch,
+                },
               },
             ]"
           />

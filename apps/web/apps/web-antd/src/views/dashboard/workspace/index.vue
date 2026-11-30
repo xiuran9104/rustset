@@ -23,12 +23,12 @@ const router = useRouter();
 const projectItems: WorkbenchProjectItem[] = [
   {
     color: '#1677ff',
-    content: '统一维护资产采集表字段、归属和运行状态',
+    content: '维护云资产台账、规格、区域与交付状态',
     date: '持续维护',
     group: '资产中心',
     icon: 'lucide:database',
-    title: '资产台账',
-    url: '/asset-center/assets',
+    title: '云资产台账',
+    url: '/asset-center/cloud-resource',
   },
   {
     color: '#722ed1',
@@ -81,8 +81,8 @@ const quickNavItems: WorkbenchQuickNavItem[] = [
   {
     color: '#1677ff',
     icon: 'lucide:server',
-    title: '资产台账',
-    url: '/asset-center/assets',
+    title: '云资产台账',
+    url: '/asset-center/cloud-resource',
   },
   {
     color: '#722ed1',
@@ -158,7 +158,7 @@ function navTo(nav: WorkbenchProjectItem | WorkbenchQuickNavItem) {
         您好，{{ userStore.userInfo?.nickname || userStore.userInfo?.username }}
       </template>
       <template #description>
-        在 RustSet 统一管理资产、CMDB、云资源与运维流程。
+        在 RustSet 统一管理资产、CMDB、云资产与运维流程。
       </template>
     </WorkbenchHeader>
 

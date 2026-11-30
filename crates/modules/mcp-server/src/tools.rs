@@ -7,8 +7,6 @@ use rustset_framework_database::DbPool;
 use rustset_framework_security::{CurrentUser, Permission};
 use rustset_framework_tenant::TenantContext;
 use rustset_framework_web::AppError;
-use rustset_infra_server::asset::repository as asset_repo;
-use rustset_infra_server::asset::ASSET;
 use rustset_infra_server::{QueryParams, risk, task, ticket};
 use serde_json::{Value, json};
 
@@ -63,43 +61,6 @@ pub struct ToolDef {
 
 /// 注册表顺序即 tools/list 顺序。
 pub static TOOLS: &[ToolDef] = &[
-    ToolDef {
-        name: "asset_page",
-        description: "分页查询资产台账（IP、主机名、业务归属等）。",
-        permission: "infra:asset:query",
-        schema: json_schema!({
-            "type": "object",
-            "properties": {
-                "pageNo": { "type": "integer", "description": "页码，默认 1" },
-                "pageSize": { "type": "integer", "description": "每页条数 1-200，默认 10" }
-            }
-        }),
-        handler: |ctx, args| {
-            Box::pin(async move {
-                let tenant = TenantContext::from_user(ctx.user)?;
-                serialize(
-                    asset_repo::page_data(ctx.pool, ASSET, &tenant, page_args(args)?).await?,
-                )
-            })
-        },
-    },
-    ToolDef {
-        name: "asset_get",
-        description: "按 id 获取资产台账详情。",
-        permission: "infra:asset:query",
-        schema: json_schema!({
-            "type": "object",
-            "properties": { "id": { "type": "integer", "description": "资产 id" } },
-            "required": ["id"]
-        }),
-        handler: |ctx, args| {
-            Box::pin(async move {
-                let id = arg_id(args)?;
-                let tenant = TenantContext::from_user(ctx.user)?;
-                asset_repo::get(ctx.pool, ASSET, &tenant, id).await
-            })
-        },
-    },
     ToolDef {
         name: "network_policy_page",
         description: "分页查询网络策略（含各策略未处置的高风险数）。",

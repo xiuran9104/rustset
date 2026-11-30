@@ -147,7 +147,7 @@ pub(super) async fn apply_resource_side_effect(
     }
 }
 
-/// 回收后联动归档：应用名下在用云资源、物理资源、端点全部为零时，
+/// 回收后联动归档：应用名下在用云资产、物理资产、端点全部为零时，
 /// 应用置为已归档，其网络策略一并归档（记录保留，设备侧删除是独立动作）。
 async fn archive_application_if_drained(
     pool: &DbPool,
@@ -488,7 +488,7 @@ pub(crate) async fn run(
             s,
             tenant,
             id,
-            "云资源已开通，但 CMDB 回写失败；保留工作区后重试",
+            "云资产已开通，但 CMDB 回写失败；保留工作区后重试",
         )
         .await?;
         return Err(error);
@@ -683,7 +683,7 @@ async fn upsert_cmdb_instance(
     let model_id: i64 = match existing {
         Some(id) => id,
         None => sqlx::query_scalar("INSERT INTO cmdb_model (name, code, unique_key, creator, updater) VALUES ($1, $2, 'ticket_id', 'tofu', 'tofu') RETURNING id")
-            .bind(format!("{resource_type}（云资源）")).bind(&model_code).fetch_one(&mut *tx).await
+            .bind(format!("{resource_type}（云资产）")).bind(&model_code).fetch_one(&mut *tx).await
             .map_err(|_| AppError::internal("failed to create provisioned CMDB model"))?,
     };
     // Model first, then instance: same lock order as CMDB create/update/import.

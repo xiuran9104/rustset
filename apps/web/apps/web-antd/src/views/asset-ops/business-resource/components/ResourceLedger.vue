@@ -5,19 +5,31 @@ import { computed, onActivated, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
-import { downloadFileFromBlobPart, handleTree } from '@vben/utils';
+import { downloadFileFromBlobPart, handleTree, isEmpty } from '@vben/utils';
 
 import { Card, message } from 'ant-design-vue';
+
+import type { ScanAssetSegmentApi } from '#/api/scan/asset-segment';
+import type { ScanResourceIpApi } from '#/api/scan/resource-ip';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { getCloudPlatformList, getCloudZoneList } from '#/api/scan/cloud-platform';
 import { getBusinessApplicationList } from '#/api/scan/business-application';
+import {
+  createAssetSegment,
+  deleteAssetSegment,
+  getAssetSegmentList,
+  updateAssetSegment,
+} from '#/api/scan/asset-segment';
+import { getResourceIpList, replaceResourceIps } from '#/api/scan/resource-ip';
+import { getSimpleDictDataList } from '#/api/system/dict/data';
 import { getSimpleUserList } from '#/api/system/user';
 import { DeptTreeSelect } from '#/views/system/dept/components';
 import { useDeptTreeFilter } from '../../composables/useDeptTreeFilter';
 import {
   createCloudResource,
   deleteCloudResource,
+  deleteCloudResourceList,
   exportCloudResource,
   getCloudResourceList,
   importCloudResource,
@@ -29,6 +41,7 @@ import { getDeptList } from '#/api/system/dept';
 import {
   createPhysicalResource,
   deletePhysicalResource,
+  deletePhysicalResourceList,
   exportPhysicalResource,
   getPhysicalResourceList,
   importPhysicalResource,
@@ -97,19 +110,35 @@ interface Resource {
   system_disk: string;
   system_disk_size_gb: number;
   has_security_product: boolean;
+  // 合规（0093，原发现资产页并入）
+  classified_protection_level?: string;
+  classified_protection_assessed?: boolean;
+  classified_protection_assessor?: string;
+  classified_protection_assessment_date?: string | null;
+  classified_protection_score?: number | null;
+  classified_protection_filed?: boolean;
+  classified_protection_filing_date?: string | null;
+  classified_protection_filing_number?: string;
+  classified_protection_filing_authority?: string;
+  cryptography_assessed?: boolean;
+  cryptography_assessment_level?: string;
+  cryptography_assessment_date?: string | null;
+  cryptography_assessment_number?: string;
+  ports?: string;
+  last_scanned?: string;
 }
 
 const isPhysical = computed(() => props.fixedResourceType === 'physical');
 const pageMeta = computed(() =>
   isPhysical.value
     ? {
-        title: '物理资源',
+        title: '物理资产',
         subtitle: '维护物理服务器台账、部署归属和网络配置',
         createLabel: '新建物理服务器',
         entity: '物理服务器',
       }
     : {
-        title: '云资源',
+        title: '云资产',
         subtitle: '维护云服务器台账、规格、区域与交付状态',
         createLabel: '新建云服务器',
         entity: '云服务器',
@@ -124,6 +153,162 @@ const applications = ref<any[]>([]);
 const platforms = ref<any[]>([]);
 const zones = ref<any[]>([]);
 const users = ref<any[]>([]);
+
+/* ---------- IP 子表（0089）：NAT 公网/政务网等动态地址，类型走字典 ---------- */
+type IpRow = ScanResourceIpApi.ResourceIp;
+interface IpDraft {
+  ip: string;
+  ip_type: string;
+  remark: string;
+}
+/** 本资源类型全量地址行（列表联搜 + 行内 +N 徽标）。 */
+const ipRows = ref<IpRow[]>([]);
+/** 弹窗内编辑副本，随主表单保存整体替换。 */
+const editIps = ref<IpDraft[]>([]);
+/** IP 类型下拉：字典 infra_resource_ip_type（后台可扩展），拉取失败时退回内置默认。
+    服务器/主用 IP 由主表字段表达，清单类型不含 server（0090 已下线）。 */
+const ipTypeOptions = ref<{ label: string; value: string }[]>([
+  { label: 'NAT公网IP', value: 'nat_public' },
+  { label: 'NAT政务网IP', value: 'nat_gov' },
+  { label: '政务内网IP', value: 'intranet' },
+  { label: '其他', value: 'other' },
+]);
+(async () => {
+  try {
+    const dictRows = await getSimpleDictDataList();
+    const options = dictRows
+      .filter(
+        (item) =>
+          item.dictType === 'infra_resource_ip_type' && item.status === 0,
+      )
+      .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+      .map((item) => ({ label: item.label, value: item.value }));
+    if (options.length) ipTypeOptions.value = options;
+  } catch {
+    /* 字典不可用时保留内置默认五类 */
+  }
+})();
+function rowIpsOf(resourceId?: number) {
+  return resourceId
+    ? ipRows.value.filter((row) => row.resource_id === resourceId)
+    : [];
+}
+function extraIpCount(resourceId?: number) {
+  return rowIpsOf(resourceId).length;
+}
+/** 扫描产物（0093）：开放端口数（ports 为整数数组 JSON）。 */
+const scanPortCount = computed(() => {
+  try {
+    const parsed = JSON.parse(form.value.ports || '[]');
+    return Array.isArray(parsed) ? parsed.length : 0;
+  } catch {
+    return 0;
+  }
+});
+
+/* ---------- 云资产/物理资产网段管理（0097：按钮归各自台账页） ---------- */
+const segmentVisible = ref(false);
+const segmentDept = ref<any>(undefined);
+const segmentList = ref<ScanAssetSegmentApi.AssetSegment[]>([]);
+const segmentFormVisible = ref(false);
+const segmentEditingId = ref<number>();
+const segmentForm = ref<ScanAssetSegmentApi.AssetSegment>(defaultSegmentForm());
+const segmentTitle = computed(() =>
+  isPhysical.value ? '物理资产网段' : '云资产网段',
+);
+const segmentColumns = [
+  { title: '网段', dataIndex: 'cidr' },
+  { title: '网关', dataIndex: 'gateway', width: 150 },
+  { title: '操作', key: 'action', width: 120 },
+];
+
+function defaultSegmentForm(): ScanAssetSegmentApi.AssetSegment {
+  return {
+    asset_type: props.fixedResourceType,
+    cidr: '',
+    gateway: '',
+    deptId: segmentDept.value?.id,
+  };
+}
+
+/** 树节点铅笔：管理该部门绑定的网段（云页=云段，物理页=物理段）。 */
+function handleDeptEdit(dept: any) {
+  segmentDept.value = dept;
+  segmentVisible.value = true;
+  loadSegments();
+}
+
+async function loadSegments() {
+  // 只列该部门节点绑定的网段。
+  const deptId = segmentDept.value?.id ?? null;
+  const all = await getAssetSegmentList();
+  segmentList.value = all.filter(
+    (row) =>
+      row.asset_type === props.fixedResourceType &&
+      (row.deptId ?? null) === deptId,
+  );
+}
+
+function extractMessage(error: unknown, fallback: string) {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function openSegmentCreate() {
+  segmentEditingId.value = undefined;
+  segmentForm.value = defaultSegmentForm();
+  segmentFormVisible.value = true;
+}
+
+function openSegmentEdit(row: ScanAssetSegmentApi.AssetSegment) {
+  segmentEditingId.value = row.id;
+  segmentForm.value = { ...row };
+  segmentFormVisible.value = true;
+}
+
+async function handleSegmentSubmit() {
+  if (!segmentForm.value.cidr.trim()) {
+    message.warning('请填写网段');
+    return;
+  }
+  try {
+    if (segmentEditingId.value) {
+      await updateAssetSegment(segmentEditingId.value, segmentForm.value);
+      message.success('网段已更新');
+    } else {
+      // create 支持批量（逗号/换行多表达式）；已存在的段后端静默跳过。
+      const created = Number(
+        (await createAssetSegment({
+          ...segmentForm.value,
+          deptId: segmentDept.value?.id,
+        })) ?? 0,
+      );
+      message.success(
+        created > 0 ? `已创建 ${created} 条网段` : '网段均已存在，未新增',
+      );
+    }
+    segmentFormVisible.value = false;
+    await loadSegments();
+  } catch (error) {
+    message.error(extractMessage(error, '保存失败'));
+  }
+}
+
+async function handleSegmentDelete(row: ScanAssetSegmentApi.AssetSegment) {
+  try {
+    await deleteAssetSegment(row.id!);
+    message.success('已删除');
+    await loadSegments();
+  } catch (error) {
+    message.error(extractMessage(error, '删除失败'));
+  }
+}
+function addIpRow() {
+  editIps.value.push({
+    ip: '',
+    ip_type: ipTypeOptions.value[0]?.value || 'server',
+    remark: '',
+  });
+}
 
 const emptyForm = (): Resource => ({
   resource_type: props.fixedResourceType,
@@ -142,6 +327,22 @@ const emptyForm = (): Resource => ({
   system_disk: '',
   system_disk_size_gb: 0,
   has_security_product: false,
+  // 合规（0093）：等保 9 + 密评 4，日期用 null（空串会打穿 date 列）
+  classified_protection_level: '',
+  classified_protection_assessed: false,
+  classified_protection_assessor: '',
+  classified_protection_assessment_date: null,
+  classified_protection_score: null,
+  classified_protection_filed: false,
+  classified_protection_filing_date: null,
+  classified_protection_filing_number: '',
+  classified_protection_filing_authority: '',
+  cryptography_assessed: false,
+  cryptography_assessment_level: '',
+  cryptography_assessment_date: null,
+  cryptography_assessment_number: '',
+  ports: '[]',
+  last_scanned: '',
 });
 const form = ref<Resource>(emptyForm());
 
@@ -183,6 +384,7 @@ const api = computed(() =>
         create: createPhysicalResource,
         update: updatePhysicalResource,
         remove: deletePhysicalResource,
+        removeList: deletePhysicalResourceList,
         export: exportPhysicalResource,
         importTemplate: importPhysicalResourceTemplate,
         import: importPhysicalResource,
@@ -192,6 +394,7 @@ const api = computed(() =>
         create: createCloudResource,
         update: updateCloudResource,
         remove: deleteCloudResource,
+        removeList: deleteCloudResourceList,
         export: exportCloudResource,
         importTemplate: importCloudResourceTemplate,
         import: importCloudResource,
@@ -205,7 +408,7 @@ const permissionCode = computed(() => (suffix: string) =>
 
 async function fetchData() {
   try {
-    const [resources, roomRows, platformRows, zoneRows, userRows, appRows] =
+    const [resources, roomRows, platformRows, zoneRows, userRows, appRows, resourceIpRows] =
       await Promise.all([
         api.value.list(),
         getMachineRoomList(),
@@ -214,6 +417,7 @@ async function fetchData() {
         // 客户参考数据走 simple-list（全量、无 200 条截断），替代 getUserPage(500)
         getSimpleUserList(),
         getBusinessApplicationList(),
+        getResourceIpList(props.fixedResourceType),
       ]);
     data.value = resources as any;
     rooms.value = roomRows as any;
@@ -221,6 +425,7 @@ async function fetchData() {
     zones.value = zoneRows as any;
     users.value = userRows as any;
     applications.value = appRows as any;
+    ipRows.value = resourceIpRows as any;
   } catch {
     message.error('加载失败');
   }
@@ -258,11 +463,14 @@ async function queryResources(
   const rows = data.value.filter((row) => {
     if (!matchesDept(row, 'dept_id')) return false;
     if (!keyword) return true;
+    // IP 联搜：主表 ip_address 之外，IP 子表（NAT 公网/政务网等）同样命中。
+    const extraIps = rowIpsOf(row.id).map((ip) => ip.ip);
     return [
       row.ecs_name,
       row.cloud_region,
       row.customer_name,
       row.ip_address,
+      ...extraIps,
       row.application_name,
       row.project_name,
       row.business_owner,
@@ -293,6 +501,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'ecs_name', title: '名称', minWidth: 150, align: 'left' },
       ...(isPhysical.value
         ? [
@@ -323,6 +533,11 @@ const [Grid, gridApi] = useVbenVxeGrid({
         minWidth: 110,
         formatter: ({ cellValue }) => deptName(cellValue),
       },
+      {
+        field: 'classified_protection_level',
+        title: '等保',
+        width: 80,
+      },
       { field: 'spec', title: '规格', width: 110, slots: { default: 'spec' } },
       {
         field: 'ip_address',
@@ -350,7 +565,10 @@ const [Grid, gridApi] = useVbenVxeGrid({
     rowConfig: { keyField: 'id', isHover: true },
     toolbarConfig: { refresh: true, search: true },
   } as VxeTableGridOptions<Resource>,
-  gridEvents: {},
+  gridEvents: {
+    checkboxAll: handleRowCheckboxChange,
+    checkboxChange: handleRowCheckboxChange,
+  },
 });
 
 // keep-alive 标签页切回时刷新，机房/云平台增改后下拉不会过期（首次加载由表格代理自动查询）
@@ -360,6 +578,7 @@ async function openCreate() {
   await fetchData();
   editingId.value = undefined;
   form.value = emptyForm();
+  editIps.value = [];
   modalVisible.value = true;
 }
 
@@ -367,12 +586,17 @@ async function openEdit(r: Resource) {
   await fetchData();
   editingId.value = r.id;
   // 以 emptyForm 兜底合并：列表行不含 resource_type 等默认字段，直接展开会让
-  // 云资源/物理资源的专属表单区块在编辑弹窗里消失，与新建弹窗不一致
+  // 云资产/物理资产的专属表单区块在编辑弹窗里消失，与新建弹窗不一致
   form.value = { ...emptyForm(), ...r, has_security_product: !!r.has_security_product };
+  editIps.value = rowIpsOf(r.id).map(({ ip, ip_type, remark }) => ({
+    ip,
+    ip_type,
+    remark: remark || '',
+  }));
   modalVisible.value = true;
 }
 
-/** 云资源选定平台后，区域随平台所属资源区自动带出。 */
+/** 云资产选定平台后，区域随平台所属资源区自动带出。 */
 function changeCloudPlatform(platformId: number) {
   const platform = platforms.value.find((item) => item.id === platformId);
   const zone = zones.value.find((item) => item.id === platform?.zone_id);
@@ -441,12 +665,41 @@ async function handleSubmit() {
     message.warning('请填写管理/业务 IP、网段和网关');
     return;
   }
+  // 合规日期/分数：空串转 undefined（不写该列），避免打穿 date/numeric 列
+  const payload: Record<string, unknown> = { ...form.value };
+  for (const key of [
+    'classified_protection_assessment_date',
+    'classified_protection_filing_date',
+    'cryptography_assessment_date',
+  ]) {
+    if (payload[key] === '') payload[key] = undefined;
+  }
+  if (payload.classified_protection_score === '') {
+    payload.classified_protection_score = undefined;
+  }
+  let targetId = editingId.value ?? 0;
   if (editingId.value) {
-    await api.value.update(editingId.value, form.value as any);
+    await api.value.update(editingId.value, payload as any);
     message.success('更新成功');
   } else {
-    await api.value.create(form.value as any);
+    // create 返回新资源 id（ApiResponse data），供 IP 子表挂载。
+    targetId = Number((await api.value.create(payload as any)) ?? 0);
     message.success('创建成功');
+  }
+  // IP 清单随主表单一起保存：整体替换（后端软删旧行 + 插入新行）。
+  const savedIps: ScanResourceIpApi.IpPayload[] = editIps.value
+    .filter((row) => row.ip.trim())
+    .map((row) => ({
+      ip: row.ip.trim(),
+      ipType: row.ip_type,
+      remark: row.remark.trim() || undefined,
+    }));
+  if (targetId > 0) {
+    try {
+      await replaceResourceIps(props.fixedResourceType, targetId, savedIps);
+    } catch {
+      message.warning('IP 清单保存失败，主表已保存，请重新编辑补存');
+    }
   }
   modalVisible.value = false;
   gridApi.query();
@@ -457,13 +710,30 @@ async function handleDelete(row: Resource) {
   await api.value.remove(row.id);
   gridApi.query();
 }
+
+/* ---------- 批量删除：勾选行 + 工具栏按钮（权限同单行删除） ---------- */
+const checkedIds = ref<number[]>([]);
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: Resource[];
+}) {
+  checkedIds.value = records.map((row) => row.id!).filter((id) => !!id);
+}
+async function handleDeleteBatch() {
+  if (isEmpty(checkedIds.value)) return;
+  await api.value.removeList(checkedIds.value);
+  message.success('已删除');
+  checkedIds.value = [];
+  gridApi.query();
+}
 </script>
 
 <template>
   <Page auto-content-height>
     <div class="flex h-full w-full">
-      <Card class="mr-4 h-full w-1/6">
-        <DeptTreeSelect @select="handleDeptSelect" />
+      <Card class="mr-6 h-full w-1/6">
+        <DeptTreeSelect editable @edit="handleDeptEdit" @select="handleDeptSelect" />
         <a-tag
           v-if="unassignedOnly"
           class="mt-2"
@@ -487,7 +757,7 @@ async function handleDelete(row: Resource) {
         <a-page-header
           :title="pageMeta.title"
           :sub-title="pageMeta.subtitle"
-          style="padding: 0; margin-bottom: 8px"
+          style="background: var(--ant-color-bg-container); border-radius: 8px; margin-bottom: 16px; padding: 16px 24px"
         />
         <Grid>
         <template #toolbar-tools>
@@ -514,6 +784,19 @@ async function handleDelete(row: Resource) {
                 auth: [permissionCode('query')],
                 onClick: handleExport,
               },
+              {
+                label: '批量删除',
+                type: 'primary',
+                danger: true,
+                icon: ACTION_ICON.DELETE,
+                disabled: isEmpty(checkedIds),
+                auth: [permissionCode('delete')],
+                popConfirm: {
+                  title: `确认删除选中的 ${checkedIds.length} 条?`,
+                  confirm: handleDeleteBatch,
+                },
+              },
+
             ]"
           />
         </template>
@@ -551,7 +834,13 @@ async function handleDelete(row: Resource) {
             isPhysical
               ? row.management_ip || row.business_ip || '-'
               : row.ip_address || '-'
-          }}
+          }}<a-tag
+            v-if="!isPhysical && extraIpCount(row.id) > 0"
+            class="ml-1"
+            color="blue"
+          >
+            +{{ extraIpCount(row.id) }}
+          </a-tag>
         </template>
         <template #expireAt="{ row }">
           <a-tag
@@ -611,6 +900,74 @@ async function handleDelete(row: Resource) {
         :template-name="`${pageMeta.entity}导入模板.xlsx`"
         @success="gridApi.query()"
       />
+      <!-- 云资产/物理资产网段管理（0097：入口归各自台账页） -->
+      <a-modal
+        v-model:open="segmentVisible"
+        :title="`${segmentTitle}管理`"
+        :footer="null"
+        width="760px"
+      >
+        <div class="mb-3">
+          <a-button
+            type="primary"
+            size="small"
+            v-access:code="['infra:asset-segment:create']"
+            @click="openSegmentCreate"
+          >
+            新增网段
+          </a-button>
+        </div>
+        <a-table
+          :data-source="segmentList"
+          :columns="segmentColumns"
+          :pagination="false"
+          row-key="id"
+          size="small"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'action'">
+              <a-space :size="8">
+                <a-button
+                  size="small"
+                  type="link"
+                  v-access:code="['infra:asset-segment:update']"
+                  @click="openSegmentEdit(record)"
+                >
+                  编辑
+                </a-button>
+                <a-popconfirm
+                  title="确认删除该网段？"
+                  @confirm="handleSegmentDelete(record)"
+                >
+                  <a-button danger size="small" type="link" v-access:code="['infra:asset-segment:delete']">
+                    删除
+                  </a-button>
+                </a-popconfirm>
+              </a-space>
+            </template>
+          </template>
+        </a-table>
+        <a-modal
+          v-model:open="segmentFormVisible"
+          :title="segmentEditingId ? '编辑网段' : '新增网段'"
+          width="520px"
+          @ok="handleSegmentSubmit"
+        >
+          <a-form layout="vertical">
+            <a-form-item
+              label="网段"
+              required
+              extra="支持单 IP / CIDR / 范围（10.1.1.5-10.1.1.20 或 10.1.1.5-50）/ 逗号换行批量；已存在的自动跳过"
+            >
+              <a-input v-model:value="segmentForm.cidr" placeholder="如 10.40.0.0/16；10.20.1.0/24" />
+            </a-form-item>
+            <a-form-item label="网关" extra="可留空">
+              <a-input v-model:value="segmentForm.gateway" placeholder="如 10.40.0.1" />
+            </a-form-item>
+          </a-form>
+        </a-modal>
+      </a-modal>
+
       <a-modal
         v-model:open="modalVisible"
         :title="(editingId ? '编辑' : '新建') + pageMeta.entity"
@@ -748,7 +1105,7 @@ async function handleDelete(row: Resource) {
               </a-form-item>
             </a-col>
             <a-col v-if="form.resource_type === 'cloud'" :span="12">
-              <a-form-item label="IP地址" required>
+              <a-form-item label="服务器IP（主用）" required>
                 <a-input v-model:value="form.ip_address" />
               </a-form-item>
             </a-col>
@@ -776,6 +1133,99 @@ async function handleDelete(row: Resource) {
               </a-form-item>
             </a-col>
           </a-row>
+          <!-- 等保信息（0093，原发现资产页并入）：测评/备案联动禁用 -->
+          <a-divider class="my-2" plain>等保信息</a-divider>
+          <a-row :gutter="16">
+            <a-col :span="8"><a-form-item label="等保级别">
+              <a-select
+                v-model:value="form.classified_protection_level"
+                allow-clear
+                :options="[
+                  { value: '一级', label: '一级' },
+                  { value: '二级', label: '二级' },
+                  { value: '三级', label: '三级' },
+                  { value: '四级', label: '四级' },
+                ]"
+                placeholder="未定级可留空"
+              />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="是否已测评">
+              <a-switch v-model:checked="form.classified_protection_assessed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="测评机构">
+              <a-input v-model:value="form.classified_protection_assessor" :disabled="!form.classified_protection_assessed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="测评日期">
+              <a-date-picker v-model:value="form.classified_protection_assessment_date" value-format="YYYY-MM-DD" style="width: 100%" :disabled="!form.classified_protection_assessed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="测评分数">
+              <a-input-number v-model:value="form.classified_protection_score" :min="0" :max="100" style="width: 100%" :disabled="!form.classified_protection_assessed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="是否已备案">
+              <a-switch v-model:checked="form.classified_protection_filed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="备案日期">
+              <a-date-picker v-model:value="form.classified_protection_filing_date" value-format="YYYY-MM-DD" style="width: 100%" :disabled="!form.classified_protection_filed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="备案编号">
+              <a-input v-model:value="form.classified_protection_filing_number" :disabled="!form.classified_protection_filed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="备案机关">
+              <a-input v-model:value="form.classified_protection_filing_authority" :disabled="!form.classified_protection_filed" />
+            </a-form-item></a-col>
+          </a-row>
+          <a-divider class="my-2" plain>密码测评</a-divider>
+          <a-row :gutter="16">
+            <a-col :span="8"><a-form-item label="是否密码测评">
+              <a-switch v-model:checked="form.cryptography_assessed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="密评级别">
+              <a-input v-model:value="form.cryptography_assessment_level" :disabled="!form.cryptography_assessed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="密评日期">
+              <a-date-picker v-model:value="form.cryptography_assessment_date" value-format="YYYY-MM-DD" style="width: 100%" :disabled="!form.cryptography_assessed" />
+            </a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="密评编号">
+              <a-input v-model:value="form.cryptography_assessment_number" :disabled="!form.cryptography_assessed" />
+            </a-form-item></a-col>
+          </a-row>
+          <div v-if="form.last_scanned" class="mb-2 text-xs text-gray-400">
+            最后扫描：{{ form.last_scanned }} · 开放端口：{{ scanPortCount }} 个
+          </div>
+          <!-- IP 清单（0089/0090）：主表「服务器IP（主用）」之外的多平面地址
+               （NAT 公网/政务网等）挂子表，类型走字典（后台可加新平面），
+               保存时整体替换。 -->
+          <a-form-item
+            label="IP 清单（服务器IP之外的多平面：NAT公网 / NAT政务网等，类型可后台字典扩展）"
+          >
+            <div
+              v-for="(row, index) in editIps"
+              :key="index"
+              class="mb-2 flex items-center gap-2"
+            >
+              <a-select
+                v-model:value="row.ip_type"
+                :options="ipTypeOptions"
+                style="width: 150px"
+              />
+              <a-input
+                v-model:value="row.ip"
+                placeholder="IP 地址"
+                style="width: 180px"
+              />
+              <a-input
+                v-model:value="row.remark"
+                placeholder="备注（运营商/用途），可留空"
+                style="flex: 1"
+              />
+              <a-button danger size="small" @click="editIps.splice(index, 1)">
+                删除
+              </a-button>
+            </div>
+            <a-button size="small" type="dashed" @click="addIpRow()">
+              + 添加 IP
+            </a-button>
+          </a-form-item>
         </a-form>
       </a-modal>
   </Page>

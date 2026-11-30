@@ -14,8 +14,8 @@ import { coreRoutes, fallbackNotFoundRoute } from './core';
 // Keep historical Dioxus bookmarks working. These routes still pass through
 // the login guard, and their dynamic targets remain permission-controlled.
 const legacyAssetRedirects: RouteRecordRaw[] = [
-  { path: '/asset', redirect: '/asset-center/assets', name: 'LegacyAssetRoot' },
-  { path: '/asset/list', redirect: '/asset-center/assets', name: 'LegacyAssetList' },
+  { path: '/asset', redirect: '/asset-center/cloud-resource', name: 'LegacyAssetRoot' },
+  { path: '/asset/list', redirect: '/asset-center/cloud-resource', name: 'LegacyAssetList' },
   { path: '/asset/provider', redirect: '/infra-center/service-provider', name: 'LegacyAssetProvider' },
   { path: '/provider', redirect: '/infra-center/service-provider', name: 'LegacyProvider' },
   { path: '/asset/room', redirect: '/infra-center/machine-room', name: 'LegacyAssetRoom' },

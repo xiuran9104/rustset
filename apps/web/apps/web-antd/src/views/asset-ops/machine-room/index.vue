@@ -65,7 +65,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
       { field: 'room_code', title: '编码', width: 100 },
       { field: 'room_type', title: '类型', width: 90 },
       { field: 'facility_type', title: '设施', width: 80 },
-      { field: 'zone_id', title: '所属云资源区', width: 170, slots: { default: 'zone' } },
+      { field: 'zone_id', title: '所属云资产区', width: 170, slots: { default: 'zone' } },
       { field: 'address', title: '地址', minWidth: 160 },
       { field: 'contact_person', title: '联系人', width: 90 },
       { field: 'cabinet_count', title: '机柜', width: 70, slots: { default: 'cabinetCount' } },
@@ -87,7 +87,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
   gridEvents: {},
 });
 
-/* ---------- 云资源区/服务商参照数据 ---------- */
+/* ---------- 云资产区/服务商参照数据 ---------- */
 const zones = ref<ScanCloudZoneApi.CloudZone[]>([]);
 const providers = ref<ScanServiceProviderApi.ServiceProvider[]>([]);
 async function loadRefs() {
@@ -115,7 +115,7 @@ function zoneLabel(zoneId?: number) {
   return provider ? `${provider.provider_name} / ${zone.zone_name}` : zone.zone_name;
 }
 
-/* ---------- 层级视图：服务商 -> 云资源区 -> 机房；未划分区域的机房挂在独立分组下 ---------- */
+/* ---------- 层级视图：服务商 -> 云资产区 -> 机房；未划分区域的机房挂在独立分组下 ---------- */
 interface RoomTreeNode {
   children?: RoomTreeNode[];
   isLeaf?: boolean;
@@ -187,7 +187,7 @@ const form = ref<MachineRoom>(defaultRoomForm());
 async function openCreate() {
   await loadRefs();
   if (!zones.value.length) {
-    message.warning('请先为服务商创建云资源区');
+    message.warning('请先为服务商创建云资产区');
     return;
   }
   editingId.value = undefined;
@@ -310,7 +310,7 @@ const statusMap: Record<string, { color: string; label: string }> = {
           <a-col :span="8"><a-form-item label="机房类型"><a-select v-model:value="form.room_type"><a-select-option value="核心机房">核心机房</a-select-option><a-select-option value="汇聚机房">汇聚机房</a-select-option><a-select-option value="接入机房">接入机房</a-select-option></a-select></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="状态"><a-select v-model:value="form.status"><a-select-option value="active">运营中</a-select-option><a-select-option value="inactive">停用</a-select-option><a-select-option value="maintenance">维护中</a-select-option></a-select></a-form-item></a-col>
           <a-col :span="24"><a-form-item label="地址" required><a-input v-model:value="form.address" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="所属云资源区" required><a-select v-model:value="form.zone_id" :options="zones.map(z => ({ value: z.id!, label: zoneLabel(z.id) }))" placeholder="请选择云资源区" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item label="所属云资产区" required><a-select v-model:value="form.zone_id" :options="zones.map(z => ({ value: z.id!, label: zoneLabel(z.id) }))" placeholder="请选择云资产区" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="联系人" required><a-input v-model:value="form.contact_person" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="联系电话" required><a-input v-model:value="form.contact_phone" /></a-form-item></a-col>
           <a-col :span="8"><a-form-item label="楼层"><a-input v-model:value="form.floor" /></a-form-item></a-col>
@@ -323,7 +323,7 @@ const statusMap: Record<string, { color: string; label: string }> = {
 
     <a-drawer
       v-model:open="treeVisible"
-      title="机房层级视图（服务商 / 云资源区 / 机房）"
+      title="机房层级视图（服务商 / 云资产区 / 机房）"
       width="460px"
     >
       <a-empty v-if="!roomTree.length" description="暂无机房" />

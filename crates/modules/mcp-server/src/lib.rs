@@ -305,7 +305,7 @@ mod tests {
         let tools = body["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), crate::tools::TOOLS.len());
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-        assert!(names.contains(&"asset_page"));
+        assert!(names.contains(&"network_policy_page"));
         assert!(names.contains(&"ai_chat_send"));
     }
 

@@ -412,14 +412,14 @@ fn asset_template_handler(
 pub async fn cloud_resource_import_template() -> Result<Response, AppError> {
     asset_template_handler(
         "infra-cloud-resource-import-template.xlsx",
-        "云资源导入",
+        "云资产导入",
         CLOUD_IMPORT_COLUMNS,
     )
 }
 pub async fn physical_resource_import_template() -> Result<Response, AppError> {
     asset_template_handler(
         "infra-physical-resource-import-template.xlsx",
-        "物理资源导入",
+        "物理资产导入",
         PHYSICAL_IMPORT_COLUMNS,
     )
 }
@@ -485,7 +485,7 @@ pub async fn cloud_resource_export(
     let map = dept_edges(&state.pool, tenant.id()).await?;
     workbook_response(
         "infra-cloud-resource.xlsx",
-        "云资源",
+        "云资产",
         CLOUD_EXPORT_COLUMNS,
         &inject_dept_path(rows, &map),
     )
@@ -510,7 +510,7 @@ pub async fn physical_resource_export(
     let map = dept_edges(&state.pool, tenant.id()).await?;
     workbook_response(
         "infra-physical-resource.xlsx",
-        "物理资源",
+        "物理资产",
         PHYSICAL_EXPORT_COLUMNS,
         &inject_dept_path(rows, &map),
     )
@@ -621,7 +621,7 @@ impl ImportOutcome {
     }
 }
 
-/// 云资源导入：仅新增，同名失败回执；部门路径绑定；平台/应用按名关联。
+/// 云资产导入：仅新增，同名失败回执；部门路径绑定；平台/应用按名关联。
 pub async fn cloud_resource_import(
     State(state): State<InfraState>,
     user: CurrentUser,
@@ -647,7 +647,7 @@ pub async fn cloud_resource_import(
     Ok(Json(ApiResponse::new(outcome.into_value())))
 }
 
-/// 单行云资源导入：返回 created(true)/updated(false)。
+/// 单行云资产导入：返回 created(true)/updated(false)。
 async fn import_one_cloud_resource(
     state: &InfraState,
     user: &CurrentUser,
@@ -748,11 +748,11 @@ async fn import_one_cloud_resource(
     .bind(tenant_id)
     .execute(&state.pool)
     .await
-    .map_err(|_| "创建云资源失败".to_owned())?;
+    .map_err(|_| "创建云资产失败".to_owned())?;
     Ok(true)
 }
 
-/// 物理资源导入：仅新增，同名失败回执；机房按名关联；部门路径绑定。
+/// 物理资产导入：仅新增，同名失败回执；机房按名关联；部门路径绑定。
 pub async fn physical_resource_import(
     State(state): State<InfraState>,
     user: CurrentUser,
@@ -860,7 +860,7 @@ async fn import_one_physical_resource(
     .bind(tenant_id)
     .execute(&state.pool)
     .await
-    .map_err(|_| "创建物理资源失败".to_owned())?;
+    .map_err(|_| "创建物理资产失败".to_owned())?;
     Ok(())
 }
 

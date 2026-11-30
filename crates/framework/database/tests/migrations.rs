@@ -41,7 +41,7 @@ async fn applies_all_migrations_to_empty_postgres() {
         .fetch_one(&pool)
         .await
         .expect("read migration history");
-    assert_eq!(applied, 87);
+    assert_eq!(applied, 99);
     let high_risk_rules: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM infra_high_risk_port_rule WHERE enabled AND deleted = 0",
     )
@@ -181,8 +181,9 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("read office IP notify template");
     assert_eq!(office_ip_template, 1);
-    // 0067：云资源/网络策略申请流程（申请中心，启用）+ 两张申报通知模板。
-    for apply_flow in ["云资源申请流程", "网络策略申请流程"] {
+    // 0067：云资产/网络策略申请流程（申请中心，启用）+ 两张申报通知模板；
+    // 0088 把流程定义改名「云资产申请流程」。
+    for apply_flow in ["云资产申请流程", "网络策略申请流程"] {
         let seeded: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM infra_flow_definition
              WHERE name = $1 AND tenant_id = 1 AND deleted = 0 AND status = 0",
@@ -310,7 +311,7 @@ async fn applies_all_migrations_to_empty_postgres() {
     .fetch_one(&pool)
     .await
     .expect("read terminal menu");
-    assert_eq!(terminal_menu, 1, "0072 起终端设备排在发现资产之后");
+    assert_eq!(terminal_menu, 1, "0072 起终端设备排在发现资产（0092 退役）之后");
     // 0074：网络策略排到物理资源之后。
     let network_policy_pos: i32 = sqlx::query_scalar(
         "SELECT sort FROM system_menu WHERE id = 30311 AND parent_id = 30342 AND deleted = 0",
@@ -370,7 +371,8 @@ async fn applies_all_migrations_to_empty_postgres() {
     .fetch_one(&pool)
     .await
     .expect("read vlan menu");
-    assert_eq!(vlan_menu, 1, "0078 must seed the VLAN config page");
+    // 0078 建页；0098 页面退役硬删（办公网网段管理归口终端页部门树）。
+    assert_eq!(vlan_menu, 0, "0098 must hard-delete the VLAN config page seeded by 0078");
     let vlan_grants: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM system_role_menu rm
          JOIN system_role r ON r.id = rm.role_id AND r.code = 'super_admin'
@@ -379,7 +381,8 @@ async fn applies_all_migrations_to_empty_postgres() {
     .fetch_one(&pool)
     .await
     .expect("read vlan menu grants");
-    assert_eq!(vlan_grants, 5, "vlan page + query/create/update/delete buttons granted to super_admin");
+    // 0098 硬删页面行（30390）；按钮 30391-94 重挂终端菜单、授权保留。
+    assert_eq!(vlan_grants, 4, "vlan query/create/update/delete buttons granted to super_admin");
     // 0079：部门/角色 Excel 导入按钮权限（与用户导入 1006 同做法）。
     let import_menus: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM system_menu
@@ -476,6 +479,163 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("read terminal change flow notice step");
     assert_eq!(change_flow_notice, 1, "0087 must switch the change flow notice to the terminal template");
+    // 0089：资源 IP 子表 + 资产IP类型字典（NAT 公网/政务网默认双平面，字典可扩展）；
+    // 0090：下线 server 类型（主表 ip_address 已表达服务器/主用 IP），剩 4 类。
+    let resource_ip_table: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name = 'infra_resource_ip'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect resource ip table");
+    assert_eq!(resource_ip_table, 1, "0089 must create infra_resource_ip");
+    let ip_type_dict_type: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_dict_type
+         WHERE type = 'infra_resource_ip_type' AND deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read resource ip dict type");
+    assert_eq!(ip_type_dict_type, 1, "0089 must seed the resource ip dict type");
+    let ip_type_dict_data: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_dict_data
+         WHERE dict_type = 'infra_resource_ip_type' AND deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read resource ip dict data");
+    assert_eq!(
+        ip_type_dict_data, 4,
+        "0089/0090 must leave 4 ip types (nat_public/nat_gov/intranet/other)"
+    );
+    // 0092：物理资产改名 + 发现资产菜单退役（页面/按钮软删，infra_asset 归档）。
+    let physical_menu: (String, i16) = sqlx::query_as(
+        "SELECT name, deleted FROM system_menu WHERE id = 30345",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read physical resource menu");
+    assert_eq!(physical_menu.0, "物理资产", "0092 must rename 物理资源 to 物理资产");
+    assert_eq!(physical_menu.1, 0, "physical menu must stay enabled");
+    let retired_menu: i16 = sqlx::query_scalar(
+        "SELECT deleted FROM system_menu WHERE id = 30243",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read retired discovery menu");
+    assert_eq!(retired_menu, 1, "0092 must retire the 发现资产 menu");
+    let retired_buttons: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu
+         WHERE parent_id = 30243 AND deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read retired discovery buttons");
+    assert_eq!(retired_buttons, 0, "0092 must retire the infra:asset:* buttons");
+    // 0094：资产网段菜单 + 按钮 + 超管授权。
+    // 0094 曾建「资产网段」页；0097 页面退役（配置归口 VLAN 页），
+    // 按钮重挂到 VLAN 菜单 30390（权限码 infra:asset-segment:* 保留）。
+    let retired_segment_menu: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu WHERE id = 30395",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read retired asset segment menu");
+    // 0097 软删、0098 硬删：行已不存在。
+    assert_eq!(retired_segment_menu, 0, "0097/0098 must retire the 资产网段 page menu");
+    // 0098：VLAN 配置页退役（办公网网段管理归口终端页部门树铅笔），
+    // infra:vlan:* 按钮重挂终端设备菜单 30386（终端页弹窗鉴权用）。
+    let retired_page_menus_gone: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu WHERE id IN (30390, 30395)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read retired page menus");
+    assert_eq!(
+        retired_page_menus_gone, 0,
+        "0098 must hard-delete the VLAN 配置 and 资产网段 page menu rows"
+    );
+    let segment_buttons_alive: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu
+         WHERE parent_id = 30342 AND deleted = 0
+           AND permission IN ('infra:asset-segment:query','infra:asset-segment:create','infra:asset-segment:update','infra:asset-segment:delete')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read asset segment buttons under asset center");
+    assert_eq!(
+        segment_buttons_alive, 4,
+        "0098 must re-parent the 4 segment buttons to the asset center root"
+    );
+    let vlan_buttons: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu
+         WHERE parent_id = 30386 AND deleted = 0
+           AND permission IN ('infra:vlan:query','infra:vlan:create','infra:vlan:update','infra:vlan:delete')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read re-parented vlan buttons");
+    assert_eq!(vlan_buttons, 4, "0098 must re-parent the 4 vlan buttons to the terminal menu");
+    // 0093：两台账合规/扫描列。
+    for table in ["infra_cloud_resource", "infra_physical_resource"] {
+        let columns: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = $1
+               AND column_name IN ('classified_protection_level','classified_protection_filed','cryptography_assessed','ports','last_scanned')",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|_| panic!("inspect {table} compliance columns"));
+        assert_eq!(columns, 5, "0093 must add compliance + scan columns to {table}");
+    }
+    let segment_table: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name = 'infra_asset_segment'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect asset segment table");
+    assert_eq!(segment_table, 1, "0094 must create infra_asset_segment");
+    // 0095：网段数值化范围列（单 IP/CIDR/范围表达式的统一存储与匹配）。
+    let range_columns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'infra_asset_segment'
+           AND column_name IN ('start_ip','end_ip')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect asset segment range columns");
+    assert_eq!(range_columns, 2, "0095 must add start_ip/end_ip range columns");
+    // 0099：网段绑定部门（可空 = 未绑定/公共池）。
+    let dept_column: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'infra_asset_segment'
+           AND column_name = 'dept_id'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect asset segment dept column");
+    assert_eq!(dept_column, 1, "0099 must add the segment dept_id column");
+    let null_end_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM infra_asset_segment
+         WHERE deleted = 0 AND start_ip IS NOT NULL AND end_ip IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read segment null end rows");
+    assert_eq!(null_end_rows, 0, "0096 must backfill null end_ip values");
+    let server_type_retired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_dict_data
+         WHERE dict_type = 'infra_resource_ip_type' AND value = 'server' AND deleted = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read retired server ip type");
+    assert_eq!(
+        server_type_retired, 0,
+        "0090 must retire the server ip type (main-table ip_address covers it)"
+    );
     // 0086：存量租户 tenant_admin 角色的菜单授权追平当前套餐（只加不删）。
     let under_packaged_roles: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (
@@ -1072,7 +1232,7 @@ async fn applies_all_migrations_to_empty_postgres() {
         "infra_business_resource must be retired after the 0021 split"
     );
 
-    // 0020 splits 业务资源 into 云资源 + 物理资源 pages.
+    // 0020 splits 业务资源 into 云资源（0088 改名云资产）+ 物理资源 pages.
     let split_resource_menus: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM system_menu
          WHERE deleted = 0 AND parent_id = 30342
@@ -1086,7 +1246,7 @@ async fn applies_all_migrations_to_empty_postgres() {
     .expect("read split business-resource menus");
     assert_eq!(
         split_resource_menus, 2,
-        "0050 起云资源/物理资源台账归资产中心（30342）"
+        "0050 起云资产/物理资源台账归资产中心（30342）"
     );
 
     let demo_analytics_menu: i64 = sqlx::query_scalar(
@@ -1469,8 +1629,9 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("read Kairos asset operations pages");
     // 16 pages after 0021 + 资产核查 (0022) + 网络策略工单 (0054) + 流程引擎两页 (0062)
-    // + 办公网IP申报独立页 (0069) + 终端设备台账页 (0070) + VLAN 配置页 (0078).
-    assert_eq!(asset_ops_pages, 24);
+    // + 办公网IP申报独立页 (0069) + 终端设备台账页 (0070) + VLAN 配置页 (0078，0098
+    // 页面退役归口终端页) + 资产网段页 (0094，0097 页面退役归口 VLAN 页).
+    assert_eq!(asset_ops_pages, 22);
 
     let asset_ops_permissions: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM system_menu
@@ -1484,8 +1645,11 @@ async fn applies_all_migrations_to_empty_postgres() {
     .expect("read Kairos asset operations permissions");
     // 0021 adds the four infra:physical-resource:* buttons; 0062 adds the
     // five infra:flow-* buttons; 0064 adds two more flow-definition buttons;
-    // 0073 adds the terminal edit/delete buttons; 0078 adds four infra:vlan:* buttons.
-    assert_eq!(asset_ops_permissions, 80);
+    // 0073 adds the terminal edit/delete buttons; 0078 adds four infra:vlan:* buttons
+    // (0098 retires the vlan page menu — its buttons re-parent to 30386).
+    // The four infra:asset-segment:* buttons (0094) now live under the asset
+    // center root 30342 (0098), outside this page-parented count.
+    assert_eq!(asset_ops_permissions, 76);
 
     let missing_super_admin_asset_links: i64 = sqlx::query_scalar(
         "SELECT count(*)

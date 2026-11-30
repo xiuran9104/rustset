@@ -81,3 +81,10 @@ export function cancelTask(id: string) {
 export function retryTask(id: string) {
   return requestClient.post('/infra/task/retry', { id });
 }
+
+/** 批量删除扫描任务 */
+export function deleteTaskList(ids: string[]) {
+  return requestClient.delete(
+    `/infra/task/delete-list?ids=${ids.join(',')}`,
+  );
+}

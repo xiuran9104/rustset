@@ -173,8 +173,8 @@ async fn send_reminders(
 }
 
 /// 到期未续期：工单转 `expired`，并自动生成回收工单进入审批流。
-/// 云资源的交付台账以 resource_id 记录原工单号，可链接回收目标；
-/// 物理资源无此链接，回收工单由运维人工指定范围。
+/// 云资产的交付台账以 resource_id 记录原工单号，可链接回收目标；
+/// 物理资产无此链接，回收工单由运维人工指定范围。
 async fn expire_ticket(pool: &DbPool, ticket: &ExpiringTicket) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE infra_resource_ticket
@@ -238,7 +238,7 @@ async fn expire_ticket(pool: &DbPool, ticket: &ExpiringTicket) -> Result<(), sql
 }
 
 /// 供 provisioning 模块在续期审批通过后调用：新有效期回写台账，
-/// 并把由交付生成的原工单（云资源 instance_id 记录了原工单号）恢复授权。
+/// 并把由交付生成的原工单（云资产 instance_id 记录了原工单号）恢复授权。
 pub(super) async fn apply_renewal(
     pool: &DbPool,
     tenant_id: i64,
@@ -267,7 +267,7 @@ pub(super) async fn apply_renewal(
         _ => tracing::warn!(target, "renewal target resource not found"),
     }
     if !physical {
-        // 云资源交付行以 resource_id 记录原工单号；续期即恢复该工单授权。
+        // 云资产交付行以 resource_id 记录原工单号；续期即恢复该工单授权。
         let source: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT NULLIF(regexp_replace(resource_id, '\\D', '', 'g'), '')::bigint
              FROM {ledger_table} WHERE id=$1 AND tenant_id=$2 AND deleted=0"

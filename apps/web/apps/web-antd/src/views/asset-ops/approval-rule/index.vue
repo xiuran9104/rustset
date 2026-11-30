@@ -136,7 +136,7 @@ async function handleDelete(row: ApprovalRule) {
     <a-page-header
       title="审批规则"
       sub-title="资源工单自动审批阈值：命中的工单自动通过，开启自动开通后直接执行 OpenTofu 配置"
-      style="margin-bottom:12px;padding:0"
+      style="margin-bottom:16px;padding:0"
     />
     <Grid table-title="审批规则">
       <template #toolbar-tools>

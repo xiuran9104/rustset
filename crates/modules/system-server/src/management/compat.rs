@@ -40,6 +40,21 @@ pub struct QueryParams {
     /// user/page 专用：左侧部门树过滤（含该部门全部子孙部门）。
     #[serde(default, rename = "deptId")]
     dept_id: Option<i64>,
+    /// dict-type/page：字典名称模糊（大小写不敏感包含）。
+    #[serde(default)]
+    name: Option<String>,
+    /// dict-type/page：字典类型标识模糊（JSON 键 "type"）。
+    #[serde(default)]
+    r#type: Option<String>,
+    /// dict-data/page：字典标签模糊。
+    #[serde(default)]
+    label: Option<String>,
+    /// dict-data/page：精确 dictType（左栏点选类型行联动右栏）。
+    #[serde(default, rename = "dictType")]
+    dict_type: Option<String>,
+    /// dict 两列表共用：状态精确（0 开启 / 1 停用）。
+    #[serde(default)]
+    status: Option<i16>,
 }
 
 pub fn routes() -> aide::axum::ApiRouter<SystemState> {
@@ -1984,6 +1999,73 @@ fn core_tenant_scoped(kind: &str) -> bool {
     matches!(kind, "dept" | "post")
 }
 
+/// core_page 过滤谓词的绑定值：文本走 UPPER LIKE（含 % 包裹），数值走等值。
+#[derive(Debug, PartialEq)]
+enum CorePageFilter {
+    Text(String),
+    Int(i16),
+}
+
+/// core_page 的按 kind 白名单过滤谓词，返回 (SQL 片段, 顺序绑定值)。
+/// 占位符编号从 `base` 起（租户隔离资源 tenant_id 占 $1，过滤从 $2 起）。
+/// 文本列统一 UPPER(col) LIKE UPPER($n)（信创便携子集，禁 ILIKE），
+/// 全部参数绑定；仅 dict 两列表接入（其余 kind 维持原不过滤行为）。
+fn core_page_filters(
+    kind: &str,
+    params: &QueryParams,
+    base: usize,
+) -> (String, Vec<CorePageFilter>) {
+    fn push_like(
+        sql: &mut String,
+        binds: &mut Vec<CorePageFilter>,
+        column: &str,
+        raw: Option<&str>,
+        base: usize,
+    ) {
+        let value = raw.unwrap_or("").trim();
+        if value.is_empty() {
+            return;
+        }
+        let index = base + binds.len();
+        binds.push(CorePageFilter::Text(format!("%{value}%")));
+        sql.push_str(&format!(" AND UPPER({column}) LIKE UPPER(${index})"));
+    }
+    fn push_eq_int(
+        sql: &mut String,
+        binds: &mut Vec<CorePageFilter>,
+        column: &str,
+        raw: Option<i16>,
+        base: usize,
+    ) {
+        if let Some(value) = raw {
+            let index = base + binds.len();
+            binds.push(CorePageFilter::Int(value));
+            sql.push_str(&format!(" AND {column} = ${index}"));
+        }
+    }
+    let mut sql = String::new();
+    let mut binds = Vec::new();
+    match kind {
+        "dict_type" => {
+            push_like(&mut sql, &mut binds, "name", params.name.as_deref(), base);
+            push_like(&mut sql, &mut binds, "type", params.r#type.as_deref(), base);
+            push_eq_int(&mut sql, &mut binds, "status", params.status, base);
+        }
+        "dict_data" => {
+            push_like(&mut sql, &mut binds, "label", params.label.as_deref(), base);
+            let dict_type = params.dict_type.as_deref().unwrap_or("").trim();
+            if !dict_type.is_empty() {
+                let index = base + binds.len();
+                binds.push(CorePageFilter::Text(dict_type.to_string()));
+                sql.push_str(&format!(" AND dict_type = ${index}"));
+            }
+            push_eq_int(&mut sql, &mut binds, "status", params.status, base);
+        }
+        _ => {}
+    }
+    (sql, binds)
+}
+
 async fn core_page(
     pool: &DbPool,
     kind: &str,
@@ -1994,23 +2076,38 @@ async fn core_page(
     let page_size = params.page_size.unwrap_or(10).clamp(1, 200);
     let offset = (page_no - 1) * page_size;
     let scoped = core_tenant_scoped(kind);
+    let filter_base = if scoped { 2 } else { 1 };
+    let (filter_pred, filter_binds) = core_page_filters(kind, &params, filter_base);
     let count_sql = format!(
-        "{}{}",
+        "{}{}{}",
         core_count_sql(kind)?,
-        if scoped { " AND tenant_id = $1" } else { "" }
+        if scoped { " AND tenant_id = $1" } else { "" },
+        filter_pred
     );
     let mut total_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     if scoped {
         total_query = total_query.bind(tenant_id);
     }
+    for bind in &filter_binds {
+        total_query = match bind {
+            CorePageFilter::Text(value) => total_query.bind(value.clone()),
+            CorePageFilter::Int(value) => total_query.bind(*value),
+        };
+    }
     let total = total_query
         .fetch_one(pool)
         .await
         .map_err(|_| AppError::internal("failed to count records"))?;
-    let select_sql = core_select_sql(kind, true)?;
+    let select_sql = core_select_sql(kind, true, &filter_pred, filter_binds.len())?;
     let mut list_query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(select_sql));
     if scoped {
         list_query = list_query.bind(tenant_id);
+    }
+    for bind in &filter_binds {
+        list_query = match bind {
+            CorePageFilter::Text(value) => list_query.bind(value.clone()),
+            CorePageFilter::Int(value) => list_query.bind(*value),
+        };
     }
     let rows = list_query
         .bind(page_size)
@@ -2027,7 +2124,7 @@ async fn core_list(
     tenant_id: i64,
 ) -> Result<Json<ApiResponse<Vec<Value>>>, AppError> {
     let scoped = core_tenant_scoped(kind);
-    let select_sql = core_select_sql(kind, false)?;
+    let select_sql = core_select_sql(kind, false, "", 0)?;
     let mut query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(select_sql));
     if scoped {
         query = query.bind(tenant_id);
@@ -2281,36 +2378,43 @@ fn core_count_sql(kind: &str) -> Result<&'static str, AppError> {
     })
 }
 
-fn core_select_sql(kind: &str, paged: bool) -> Result<String, AppError> {
-    // 租户隔离资源：tenant 谓词占首个占位符，LIMIT/OFFSET 顺延。
+fn core_select_sql(
+    kind: &str,
+    paged: bool,
+    filter_pred: &str,
+    filter_count: usize,
+) -> Result<String, AppError> {
+    // 租户隔离资源：tenant 谓词占首个占位符，过滤谓词顺延，LIMIT/OFFSET 再顺延。
     let scoped = core_tenant_scoped(kind);
-    let (tenant_pred, suffix) = match (scoped, paged) {
-        (true, true) => (" AND tenant_id = $1", " LIMIT $2 OFFSET $3"),
-        (true, false) => (" AND tenant_id = $1", ""),
-        (false, true) => ("", " LIMIT $1 OFFSET $2"),
-        (false, false) => ("", ""),
+    let limit_index = if scoped { 2 } else { 1 } + filter_count;
+    let suffix = match (scoped, paged) {
+        (true, true) => format!(" LIMIT ${limit_index} OFFSET ${}", limit_index + 1),
+        (true, false) => String::new(),
+        (false, true) => format!(" LIMIT ${limit_index} OFFSET ${}", limit_index + 1),
+        (false, false) => String::new(),
     };
+    let tenant_pred = if scoped { " AND tenant_id = $1" } else { "" };
     let sql = match kind {
         "menu" => format!(
             "SELECT jsonb_build_object('id', menu.id, 'name', menu.name, 'permission', menu.permission, 'type', menu.type, 'sort', menu.sort, 'parentId', menu.parent_id, 'path', menu.path, 'icon', menu.icon, 'component', menu.component, 'componentName', menu.component_name, 'activeMenuId', menu.active_menu_id, 'activeMenuName', active.name, 'status', menu.status, 'visible', menu.visible, 'keepAlive', menu.keep_alive, 'alwaysShow', menu.always_show, 'createTime', menu.create_time) FROM system_menu menu LEFT JOIN system_menu active ON active.id=menu.active_menu_id AND active.deleted=0 WHERE menu.deleted=0 ORDER BY menu.sort, menu.id{suffix}"
         ),
         "dept" => format!(
-            "SELECT jsonb_build_object('id', id, 'name', name, 'parentId', parent_id, 'sort', sort, 'leaderUserId', leader_user_id, 'phone', phone, 'email', email, 'status', status, 'createTime', create_time) FROM system_dept WHERE deleted=0{tenant_pred} ORDER BY sort, id{suffix}"
+            "SELECT jsonb_build_object('id', id, 'name', name, 'parentId', parent_id, 'sort', sort, 'leaderUserId', leader_user_id, 'phone', phone, 'email', email, 'status', status, 'createTime', create_time) FROM system_dept WHERE deleted=0{tenant_pred}{filter_pred} ORDER BY sort, id{suffix}"
         ),
         "post" => format!(
-            "SELECT jsonb_build_object('id', id, 'code', code, 'name', name, 'sort', sort, 'status', status, 'remark', remark, 'createTime', create_time) FROM system_post WHERE deleted=0{tenant_pred} ORDER BY sort, id{suffix}"
+            "SELECT jsonb_build_object('id', id, 'code', code, 'name', name, 'sort', sort, 'status', status, 'remark', remark, 'createTime', create_time) FROM system_post WHERE deleted=0{tenant_pred}{filter_pred} ORDER BY sort, id{suffix}"
         ),
         "dict_type" => format!(
-            "SELECT jsonb_build_object('id', id, 'name', name, 'type', type, 'status', status, 'remark', remark, 'createTime', create_time) FROM system_dict_type WHERE deleted=0 ORDER BY id DESC{suffix}"
+            "SELECT jsonb_build_object('id', id, 'name', name, 'type', type, 'status', status, 'remark', remark, 'createTime', create_time) FROM system_dict_type WHERE deleted=0{filter_pred} ORDER BY id DESC{suffix}"
         ),
         "dict_data" => format!(
-            "SELECT jsonb_build_object('id', id, 'sort', sort, 'label', label, 'value', value, 'dictType', dict_type, 'status', status, 'colorType', color_type, 'cssClass', css_class, 'remark', remark, 'createTime', create_time) FROM system_dict_data WHERE deleted=0 ORDER BY sort, id{suffix}"
+            "SELECT jsonb_build_object('id', id, 'sort', sort, 'label', label, 'value', value, 'dictType', dict_type, 'status', status, 'colorType', color_type, 'cssClass', css_class, 'remark', remark, 'createTime', create_time) FROM system_dict_data WHERE deleted=0{filter_pred} ORDER BY sort, id{suffix}"
         ),
         "tenant" => format!(
-            "SELECT jsonb_build_object('id', id, 'name', name, 'contactUserId', contact_user_id, 'contactName', contact_name, 'contactMobile', contact_mobile, 'status', status, 'websites', string_to_array(websites, ','), 'packageId', package_id, 'expireTime', expire_time, 'accountCount', account_count, 'createTime', create_time) FROM system_tenant WHERE deleted=0 ORDER BY id{suffix}"
+            "SELECT jsonb_build_object('id', id, 'name', name, 'contactUserId', contact_user_id, 'contactName', contact_name, 'contactMobile', contact_mobile, 'status', status, 'websites', string_to_array(websites, ','), 'packageId', package_id, 'expireTime', expire_time, 'accountCount', account_count, 'createTime', create_time) FROM system_tenant WHERE deleted=0{filter_pred} ORDER BY id{suffix}"
         ),
         "tenant_package" => format!(
-            "SELECT jsonb_build_object('id', id, 'name', name, 'status', status, 'remark', remark, 'menuIds', menu_ids::jsonb, 'createTime', create_time) FROM system_tenant_package WHERE deleted=0 ORDER BY id{suffix}"
+            "SELECT jsonb_build_object('id', id, 'name', name, 'status', status, 'remark', remark, 'menuIds', menu_ids::jsonb, 'createTime', create_time) FROM system_tenant_package WHERE deleted=0{filter_pred} ORDER BY id{suffix}"
         ),
         _ => return Err(AppError::bad_request("unsupported record kind")),
     };
@@ -3993,4 +4097,102 @@ fn csv_list_field(value: &Value, key: &str) -> String {
 
 fn bool_field(value: &Value, key: &str, default: bool) -> bool {
     value.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+#[cfg(test)]
+mod compat_page_filter_tests {
+    use super::*;
+
+    fn params() -> QueryParams {
+        QueryParams {
+            page_no: None,
+            page_size: None,
+            keyword: None,
+            user_ids: None,
+            dept_id: None,
+            name: None,
+            r#type: None,
+            label: None,
+            dict_type: None,
+            status: None,
+        }
+    }
+
+    #[test]
+    fn dict_type_filters_bind_in_order_with_upper_like() {
+        let mut p = params();
+        p.name = Some("资产IP".into());
+        p.r#type = Some("infra_resource_ip".into());
+        p.status = Some(0);
+        let (sql, binds) = core_page_filters("dict_type", &p, 1);
+        assert_eq!(
+            sql,
+            " AND UPPER(name) LIKE UPPER($1) AND UPPER(type) LIKE UPPER($2) AND status = $3"
+        );
+        assert_eq!(
+            binds,
+            vec![
+                CorePageFilter::Text("%资产IP%".into()),
+                CorePageFilter::Text("%infra_resource_ip%".into()),
+                CorePageFilter::Int(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn dict_data_dict_type_is_exact_match_not_like() {
+        let mut p = params();
+        p.dict_type = Some("infra_resource_ip_type".into());
+        p.label = Some("  NAT  ".into());
+        let (sql, binds) = core_page_filters("dict_data", &p, 1);
+        assert_eq!(sql, " AND UPPER(label) LIKE UPPER($1) AND dict_type = $2");
+        assert_eq!(
+            binds,
+            vec![
+                CorePageFilter::Text("%NAT%".into()),
+                CorePageFilter::Text("infra_resource_ip_type".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn blank_values_and_absent_filters_produce_no_predicates() {
+        let mut p = params();
+        p.name = Some("   ".into());
+        p.status = Some(0);
+        let (sql, binds) = core_page_filters("dict_type", &p, 1);
+        assert_eq!(sql, " AND status = $1");
+        assert_eq!(binds, vec![CorePageFilter::Int(0)]);
+
+        let (empty_sql, empty_binds) = core_page_filters("dict_data", &params(), 1);
+        assert!(empty_sql.is_empty());
+        assert!(empty_binds.is_empty());
+    }
+
+    #[test]
+    fn other_kinds_keep_legacy_no_filter_behavior() {
+        let mut p = params();
+        p.name = Some("whatever".into());
+        p.status = Some(1);
+        let (sql, binds) = core_page_filters("menu", &p, 1);
+        assert!(sql.is_empty());
+        assert!(binds.is_empty());
+    }
+
+    #[test]
+    fn placeholder_indexes_shift_with_scoped_base() {
+        let mut p = params();
+        p.status = Some(1);
+        let (sql, binds) = core_page_filters("dict_type", &p, 2);
+        assert_eq!(sql, " AND status = $2");
+        assert_eq!(binds, vec![CorePageFilter::Int(1)]);
+    }
+
+    #[test]
+    fn select_sql_places_predicates_before_limit() {
+        let sql = core_select_sql("dict_type", true, " AND status = $1", 1).expect("dict_type sql");
+        assert!(sql.contains("WHERE deleted=0 AND status = $1 ORDER BY id DESC LIMIT $2 OFFSET $3"));
+        let unscoped_list = core_select_sql("dict_data", false, "", 0).expect("dict_data sql");
+        assert!(!unscoped_list.contains("LIMIT"));
+    }
 }

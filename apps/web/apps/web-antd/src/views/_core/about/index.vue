@@ -7,6 +7,6 @@ defineOptions({ name: 'About' });
 <template>
   <About
     name="RustSet"
-    description="是面向资产、CMDB、云资源与运维流程的一体化管理平台。后端使用 Rust，管理端使用 Vue 3 和 Ant Design Vue。"
+    description="是面向资产、CMDB、云资产与运维流程的一体化管理平台。后端使用 Rust，管理端使用 Vue 3 和 Ant Design Vue。"
   />
 </template>

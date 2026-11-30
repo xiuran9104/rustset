@@ -665,6 +665,10 @@ async fn vlan_page(
                  LEFT JOIN system_dept d ON d.id=b.dept_id AND d.deleted=0
                  WHERE b.vlan_id=v.id AND b.tenant_id=v.tenant_id AND b.deleted=0),
                  '[]'::jsonb),
+             'deptIds', COALESCE((SELECT jsonb_agg(b.dept_id)
+                 FROM infra_vlan_dept b
+                 WHERE b.vlan_id=v.id AND b.tenant_id=v.tenant_id AND b.deleted=0),
+                 '[]'::jsonb),
              'usedCount', (SELECT count(*) FROM infra_ip_allocation a
                  WHERE a.vlan_id=v.id AND a.tenant_id=v.tenant_id
                    AND a.status IN ('reserved','active') AND a.deleted=0)

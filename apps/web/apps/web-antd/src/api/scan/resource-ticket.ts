@@ -50,6 +50,7 @@ export function getResourceTicket(id: number) { return infraGet<ScanResourceTick
 export function createResourceTicket(data: ScanResourceTicketApi.CreateResourceTicketRequest) { return infraCreate('resource-ticket', data); }
 export function updateResourceTicket(id: number, data: ScanResourceTicketApi.UpdateResourceTicketRequest) { return infraUpdate('resource-ticket', id, data); }
 export function deleteResourceTicket(id: number) { return infraDelete('resource-ticket', id); }
+export function deleteResourceTicketList(ids: number[]) { return requestClient.delete(`/infra/resource-ticket/delete-list?ids=${ids.join(',')}`); }
 export function approveTicket(id: number, data: { approved: boolean; comment?: string }) { return requestClient.post(`/infra/resource-ticket/${id}/approve`, toInfraPayload(data)); }
 export async function getTicketApprovalHistory(id: number) {
   const ticket = await getResourceTicket(id);

@@ -34,7 +34,7 @@ async function loadReference() {
   }
 }
 
-// 云资源区后端为全量 list 接口：query 内按关键字过滤 + 切片分页。
+// 云资产区后端为全量 list 接口：query 内按关键字过滤 + 切片分页。
 async function queryZones(
   { page }: { page: { currentPage: number; pageSize: number } },
   formValues: Record<string, unknown>,
@@ -165,12 +165,12 @@ async function handleDelete(row: CloudZone) {
 
 <template>
   <Page auto-content-height>
-    <Grid table-title="云资源区">
+    <Grid table-title="云资产区">
       <template #toolbar-tools>
         <TableAction
           :actions="[
             {
-              label: '新建云资源区',
+              label: '新建云资产区',
               type: 'primary',
               icon: ACTION_ICON.ADD,
               auth: ['infra:cloud-zone:create'],
@@ -212,7 +212,7 @@ async function handleDelete(row: CloudZone) {
 
     <a-modal
       v-model:open="modalVisible"
-      :title="editingId ? '编辑云资源区' : '新建云资源区'"
+      :title="editingId ? '编辑云资产区' : '新建云资产区'"
       @ok="handleSubmit"
       width="500px"
     >

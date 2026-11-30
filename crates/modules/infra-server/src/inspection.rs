@@ -187,8 +187,7 @@ async fn registered(pool: &DbPool, tenant: &TenantContext, ip: &str) -> Result<b
     // Compare normalized IPs in Rust too: IPv6 has multiple equivalent spellings
     // and ledger columns may hold comma-separated lists.
     let candidates: Vec<String> = sqlx::query_scalar(
-        "SELECT ip FROM infra_asset WHERE tenant_id=$1 AND deleted=0 AND ip IS NOT NULL
-         UNION SELECT ip_address FROM infra_cloud_resource WHERE tenant_id=$1 AND deleted=0 AND ip_address <> ''
+        "SELECT ip_address FROM infra_cloud_resource WHERE tenant_id=$1 AND deleted=0 AND ip_address <> ''
          UNION SELECT management_ip FROM infra_physical_resource WHERE tenant_id=$1 AND deleted=0 AND COALESCE(management_ip,'') <> ''
          UNION SELECT business_ip FROM infra_physical_resource WHERE tenant_id=$1 AND deleted=0 AND COALESCE(business_ip,'') <> ''
          UNION SELECT ipmi_address FROM infra_physical_resource WHERE tenant_id=$1 AND deleted=0 AND COALESCE(ipmi_address,'') <> ''",

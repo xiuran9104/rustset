@@ -218,7 +218,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
 
     <div class="flex h-full w-full">
       <!-- 左侧部门树 -->
-      <Card class="mr-4 h-full w-1/6">
+      <Card class="mr-6 h-full w-1/6">
         <DeptTreeSelect @select="handleDeptSelect" />
       </Card>
       <!-- 右侧用户列表 -->

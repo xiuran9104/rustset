@@ -13,6 +13,7 @@ import {
   cancelTask,
   createTask,
   deleteTask,
+  deleteTaskList,
   getTaskList,
   retryTask,
 } from '#/api/scan/task';
@@ -55,6 +56,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
       { type: 'seq', title: '序号', width: 50 },
       { field: 'name', title: '名称', minWidth: 180 },
       { field: 'target', title: '目标', minWidth: 180 },
@@ -84,8 +86,28 @@ const [Grid, gridApi] = useVbenVxeGrid({
     rowConfig: { keyField: 'id', isHover: true },
     toolbarConfig: { refresh: true, search: true },
   } as VxeTableGridOptions<Task>,
-  gridEvents: {},
+  gridEvents: {
+    checkboxAll: handleRowCheckboxChange,
+    checkboxChange: handleRowCheckboxChange,
+  },
 });
+
+/* ---------- 批量删除：勾选行 + 工具栏按钮（权限同单行删除） ---------- */
+const checkedIds = ref<string[]>([]);
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: Task[];
+}) {
+  checkedIds.value = records.map((row) => row.id).filter((id) => !!id);
+}
+async function handleDeleteBatch() {
+  if (checkedIds.value.length === 0) return;
+  await deleteTaskList(checkedIds.value);
+  message.success('已删除');
+  checkedIds.value = [];
+  gridApi.query();
+}
 
 // keep-alive 标签页切回时刷新列表
 onActivated(() => {
@@ -209,6 +231,18 @@ const statusLabel: Record<string, string> = {
               icon: ACTION_ICON.ADD,
               auth: ['infra:task:create'],
               onClick: openCreate,
+            },
+            {
+              label: '批量删除',
+              type: 'primary',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              disabled: checkedIds.length === 0,
+              auth: ['infra:task:delete'],
+              popConfirm: {
+                title: `确认删除选中的 ${checkedIds.length} 个任务?`,
+                confirm: handleDeleteBatch,
+              },
             },
           ]"
         />

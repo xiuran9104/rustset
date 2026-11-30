@@ -12,8 +12,17 @@ import { getSimpleDeptList } from '#/api/system/dept';
 
 defineOptions({ name: 'DeptTreeSelect' });
 
+const props = withDefaults(
+  defineProps<{
+    /** 开启后每个部门节点显示编辑小按钮（如终端页按部门管理办公网网段）。 */
+    editable?: boolean;
+  }>(),
+  { editable: false },
+);
+
 const emit = defineEmits<{
   select: [dept?: SystemDeptApi.Dept];
+  edit: [dept: SystemDeptApi.Dept];
 }>();
 
 const deptList = ref<SystemDeptApi.Dept[]>([]); // 部门列表
@@ -87,7 +96,19 @@ onMounted(async () => {
         :field-names="{ title: 'name', key: 'id', children: 'children' }"
         :tree-data="deptTree"
         @select="handleSelect"
-      />
+      >
+        <template #title="{ data }">
+          <span class="inline-flex w-full items-center justify-between gap-1">
+            <span>{{ data.name }}</span>
+            <IconifyIcon
+              v-if="props.editable"
+              class="size-3.5 shrink-0 opacity-50 hover:opacity-100"
+              icon="lucide:pencil"
+              @click.stop="emit('edit', data)"
+            />
+          </span>
+        </template>
+      </Tree>
       <div v-else-if="!loading" class="py-4 text-center text-gray-500">
         暂无数据
       </div>

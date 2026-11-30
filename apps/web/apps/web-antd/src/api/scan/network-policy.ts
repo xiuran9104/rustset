@@ -85,3 +85,10 @@ export function downloadNetworkPolicyImportTemplate() {
 export function importNetworkPolicyCsv(file: File) {
   return requestClient.upload('/infra/network-policy/import-csv', { file });
 }
+
+/** 批量删除网络策略 */
+export function deleteNetworkPolicyList(ids: number[]) {
+  return requestClient.delete(
+    `/infra/network-policy/delete-list?ids=${ids.join(',')}`,
+  );
+}

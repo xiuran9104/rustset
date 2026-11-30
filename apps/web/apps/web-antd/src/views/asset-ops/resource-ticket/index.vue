@@ -6,7 +6,7 @@ import { Page } from '@vben/common-ui';
 import { message } from 'ant-design-vue';
 import { getCloudPlatformList, getCloudZoneList } from '#/api/scan/cloud-platform';
 import { getMachineRoomList } from '#/api/scan/machine-room';
-import { approveTicket, deleteResourceTicket, deliverTicket, getResourceTicketList, getTicketAttachments, getTicketApprovalHistory, provisionTicket } from '#/api/scan/resource-ticket';
+import { approveTicket, deleteResourceTicket, deleteResourceTicketList, deliverTicket, getResourceTicketList, getTicketAttachments, getTicketApprovalHistory, provisionTicket } from '#/api/scan/resource-ticket';
 import { startFlowInstance } from '#/api/asset-ops/flow';
 import { uploadFile } from '#/api/infra/file';
 import { requestClient } from '#/api/request';
@@ -35,7 +35,7 @@ const providerConfigs=ref<any[]>([]); const businessResources=ref<any[]>([]); co
 const targetResourceType=ref<'cloud'|'physical'>('cloud');
 const defaultForm=()=>({idempotency_key:crypto.randomUUID(),ticket_type:'create',target_resource_id:undefined as number|undefined,target_config:'',maintenance_window:'',allow_interruption:false,backup_confirmed:false,rollback_plan:'',retention_until:'',expire_at:'',ecs_name:'',resource_type:'cloud',// 申请人由后端从登录态自动取
   provider_id:undefined as number|undefined,cloud_platform_id:undefined as number|undefined,cloud_platform_name:'',machine_room_id:undefined as number|undefined,cloud_region:'',cloud_category:'',zone_name:'',zone_cabinet:'',rack_units:0,customer_name:'',customer_user_id:undefined as number|undefined,application_id:undefined as number|undefined,project_name:'',application_name:'',contract_name:'',ecs_type:'通用型',ecs_os:'Linux',resource_count:1,cpu_cores:4,memory_gb:8,system_disk:'高性能云硬盘',system_disk_size_gb:100,data_disk:'',has_security_product:false,security_products:[] as number[],ip_address:'',remarks:'',
-  // 原生流程申请补充字段（云资源申请流程 / 资源变更申请流程 payload 契约）
+  // 原生流程申请补充字段（云资产申请流程 / 资源变更申请流程 payload 契约）
   department:'',supervisorUsername:''});
 const createForm=ref(defaultForm());
 const userStore = useUserStore();
@@ -92,7 +92,7 @@ async function confirmDeliver(){
 
 const statusMap:Record<string,{color:string;label:string}>={pending_approval:{color:'orange',label:'待审批'},approved:{color:'blue',label:'已批准'},rejected:{color:'red',label:'已拒绝'},pending_provision:{color:'cyan',label:'待配置'},provisioning:{color:'blue',label:'配置中'},pending_delivery:{color:'purple',label:'待交付'},delivered:{color:'green',label:'已交付'},expired:{color:'red',label:'已到期'},archived:{color:'default',label:'已归档'}};
 const stepIndex:Record<string,number>={pending_approval:0,approved:1,pending_provision:1,provisioning:2,pending_delivery:3,delivered:4,expired:4,archived:4};
-const typeLabel:Record<string,string>={cloud:'云资源',physical:'物理资源'};
+const typeLabel:Record<string,string>={cloud:'云资产',physical:'物理资产'};
 const ticketTypeLabel:Record<string,string>={create:'新建资源',resize:'配置变更',disk_expand:'磁盘扩容',network_change:'网络变更',renew:'续期',migration:'资源迁移',stop:'停机',start:'启用',reclaim:'资源回收'};
 const isExistingResourceTicket=computed(()=>createForm.value.ticket_type!=='create');
 const isHighRiskTicket=computed(()=>['migration','stop','reclaim'].includes(createForm.value.ticket_type));
@@ -133,6 +133,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'ecs_name', title: '工单名称', minWidth: 180 },
       { field: 'ticket_type', title: '工单类型', minWidth: 100, slots: { default: 'ticketType' } },
       { field: 'applicant_name', title: '申请人', width: 90 },
@@ -156,8 +158,30 @@ const [Grid, gridApi] = useVbenVxeGrid({
     rowConfig: { keyField: 'id', isHover: true },
     toolbarConfig: { refresh: true, search: true },
   } as VxeTableGridOptions<Ticket>,
-  gridEvents: {},
+  gridEvents: {
+    checkboxAll: handleRowCheckboxChange,
+    checkboxChange: handleRowCheckboxChange,
+  },
 });
+
+// ---- 批量删除：勾选行 + 工具栏按钮（权限同单行删除，误建工单清理） ----
+const checkedIds = ref<number[]>([]);
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: Ticket[];
+}) {
+  checkedIds.value = records
+    .map((row) => row.id)
+    .filter((id): id is number => !!id);
+}
+async function handleDeleteBatch() {
+  if (checkedIds.value.length === 0) return;
+  await deleteResourceTicketList(checkedIds.value);
+  message.success('已删除');
+  checkedIds.value = [];
+  gridApi.query();
+}
 
 // ---- 原生流程操作（本页直审 + 操作推进流程）：状态机见 composables/useFlowTicket ----
 const {
@@ -202,7 +226,7 @@ const route = useRoute();
 const router = useRouter();
 onMounted(async () => {
   await fetchData();  // 闭环入口判断需要参考数据，先拉一次；表格由 grid 首查驱动
-  // 闭环入口：从云资源/物理资源台账跳转过来时预填目标资源并打开创建弹窗。
+  // 闭环入口：从云资产/物理资产台账跳转过来时预填目标资源并打开创建弹窗。
   const resourceId = Number(route.query.resource);
   if (resourceId) {
     createForm.value.ticket_type = (route.query.type as string) || 'migration';
@@ -222,7 +246,7 @@ async function showDetail(ticket:Ticket){detailTicket.value=ticket;approvalHisto
 function handlePlatformChange(platformId:number){const platform=platforms.value.find(item=>item.id===platformId);const zone=zones.value.find(item=>item.id===platform?.zone_id);createForm.value.provider_id=zone?.provider_id;createForm.value.zone_name=zone?.zone_name||'';createForm.value.cloud_platform_name=platform?.platform_name||'';createForm.value.cloud_region=zone?.zone_name||platform?.platform_name||'';createForm.value.machine_room_id=undefined;}
 function handleResourceTypeChange(){createForm.value.cloud_platform_id=undefined;createForm.value.machine_room_id=undefined;createForm.value.provider_id=undefined;createForm.value.zone_name='';}
 
-// 创建即发起原生流程：create 类走「云资源申请流程」，变更类走「资源变更
+// 创建即发起原生流程：create 类走「云资产申请流程」，变更类走「资源变更
 // 申请流程」；审批在流程实例/我的待办处理，工单由流程 create_ticket 落台账。
 async function handleCreate(){
   if(!createForm.value.ecs_name){message.warning('请输入工单名称');return;}
@@ -236,7 +260,7 @@ async function handleCreate(){
   const common={applicantName,department:createForm.value.department.trim(),supervisorUsername:createForm.value.supervisorUsername.trim()};
   let definitionId:number;let payload:Record<string,any>;
   if(createForm.value.ticket_type==='create'){
-    definitionId=await resolveFlowDefinitionByName('云资源申请流程');if(!definitionId)return;
+    definitionId=await resolveFlowDefinitionByName('云资产申请流程');if(!definitionId)return;
     payload={...common,
       ecsName:createForm.value.ecs_name,
       resourceType:createForm.value.resource_type,
@@ -296,12 +320,12 @@ function openProvision(ticket:Ticket){
 async function handleProvision(){const record=provisionTicketRecord.value;if(!record?.id){return;}const form=provisionForm.value;const availableConfigs=providerConfigs.value.filter(item=>item.platform_id===record.cloud_platform_id&&['active','enabled'].includes(item.status));const manualMode=!form.config_id;// 无云凭据：人工登记模式（后端不跑 Tofu，记录配置并推进待交付）
   if(availableConfigs.length===0&&!form.details.trim()){message.warning('无可用云凭据，人工登记模式必须填写配置说明');return;}
   if(!manualMode&&(!form.image_id.trim()||!form.flavor.trim()||!form.availability_zone.trim()||!form.subnet_id.trim()||!form.security_groups.length)){message.warning('请填写镜像、规格、可用区、子网和安全组');return;}
-  const config=providerConfigs.value.find(item=>item.id===form.config_id);if(['tencent','tencentcloud'].includes(config?.provider)&&!form.vpc_id.trim()){message.warning('腾讯云开通需要 VPC ID');return;}provisioning.value=true;try{await provisionTicket(record.id,form);await advanceFlowManual(record.flowInstanceId,'配置登记完成（工单页）');message.success(manualMode?'配置已人工登记，工单进入待交付':'云资源开通完成，工单进入待交付');provisionVisible.value=false;gridApi.query();}catch{message.error('开通失败，请查看工单执行日志');}finally{provisioning.value=false;}}
+  const config=providerConfigs.value.find(item=>item.id===form.config_id);if(['tencent','tencentcloud'].includes(config?.provider)&&!form.vpc_id.trim()){message.warning('腾讯云开通需要 VPC ID');return;}provisioning.value=true;try{await provisionTicket(record.id,form);await advanceFlowManual(record.flowInstanceId,'配置登记完成（工单页）');message.success(manualMode?'配置已人工登记，工单进入待交付':'云资产开通完成，工单进入待交付');provisionVisible.value=false;gridApi.query();}catch{message.error('开通失败，请查看工单执行日志');}finally{provisioning.value=false;}}
 </script>
 
 <template>
   <Page auto-content-height>
-    <a-page-header title="资源工单审批" sub-title="资源申请、审批、配置和交付" style="padding:0;margin-bottom:8px" />
+    <a-page-header title="资源工单审批" sub-title="资源申请、审批、配置和交付" style="padding:0;margin-bottom:16px" />
       <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
         <a-tab-pane v-for="tab in tabs" :key="tab.key"><template #tab>{{ tab.label }} <a-badge :count="tab.statuses.length ? data.filter(ticket=>tab.statuses.includes(ticket.ticket_status)).length : data.length" :number-style="{backgroundColor:'#8c8c8c'}" /></template></a-tab-pane>
       </a-tabs>
@@ -315,6 +339,18 @@ async function handleProvision(){const record=provisionTicketRecord.value;if(!re
                 icon: ACTION_ICON.ADD,
                 auth: ['infra:resource-ticket:create'],
                 onClick: openCreate,
+              },
+              {
+                label: '批量删除',
+                type: 'primary',
+                danger: true,
+                icon: ACTION_ICON.DELETE,
+                disabled: checkedIds.length === 0,
+                auth: ['infra:resource-ticket:delete'],
+                popConfirm: {
+                  title: `确认删除选中的 ${checkedIds.length} 条工单?`,
+                  confirm: handleDeleteBatch,
+                },
               },
             ]"
           />
@@ -383,7 +419,7 @@ async function handleProvision(){const record=provisionTicketRecord.value;if(!re
             <a-col v-if="isHighRiskTicket" :span="24"><a-form-item label="回滚方案" required><a-textarea v-model:value="createForm.rollback_plan" :rows="2" /></a-form-item></a-col>
             <a-col v-if="isHighRiskTicket" :span="12"><a-form-item><a-checkbox v-model:checked="createForm.backup_confirmed">已确认完成数据备份</a-checkbox></a-form-item></a-col><a-col v-if="isHighRiskTicket" :span="12"><a-form-item><a-checkbox v-model:checked="createForm.allow_interruption">允许维护窗口内业务中断</a-checkbox></a-form-item></a-col>
             <template v-if="createForm.ticket_type==='create'">
-            <a-col :span="12"><a-form-item label="资源类型" required><a-select v-model:value="createForm.resource_type" @change="handleResourceTypeChange"><a-select-option value="cloud">云资源</a-select-option><a-select-option value="physical">物理资源</a-select-option></a-select></a-form-item></a-col>
+            <a-col :span="12"><a-form-item label="资源类型" required><a-select v-model:value="createForm.resource_type" @change="handleResourceTypeChange"><a-select-option value="cloud">云资产</a-select-option><a-select-option value="physical">物理资产</a-select-option></a-select></a-form-item></a-col>
             <a-col v-if="createForm.resource_type==='cloud'" :span="12"><a-form-item label="所属云平台" required><a-select v-model:value="createForm.cloud_platform_id" allow-clear :options="platforms.map(item=>({value:item.id,label:item.platform_name}))" @change="handlePlatformChange" /></a-form-item></a-col>
             <a-col v-if="createForm.resource_type==='physical'" :span="12"><a-form-item label="物理机房"><a-select v-model:value="createForm.machine_room_id" allow-clear placeholder="选择云平台下的物理机房" :options="rooms.filter(item=>!createForm.cloud_platform_id||item.platform_id===createForm.cloud_platform_id).map(item=>({value:item.id,label:item.room_name}))" /></a-form-item></a-col>
             <a-col :span="8"><a-form-item label="申请人（当前登录人）"><a-input :value="currentUserLabel" disabled /></a-form-item></a-col><a-col :span="8"><a-form-item label="应用系统（归属应用）" required><a-select v-model:value="createForm.application_id" :options="applications.map(a=>({value:a.id,label:a.name}))" placeholder="请选择业务应用" show-search option-filter-prop="label" @update:value="changeApplication">

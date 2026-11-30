@@ -155,6 +155,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
   },
   gridOptions: {
     columns: [
+      { type: 'checkbox', width: 40 },
+      { type: 'seq', width: 50, title: '序号' },
       { field: 'ecs_name', title: '策略单名称', minWidth: 180 },
       { field: 'application_name', title: '归属应用', minWidth: 120 },
       { field: 'fw_firewall_name', title: '防火墙', minWidth: 100 },
@@ -337,7 +339,7 @@ async function handleDeliver(ticket: NetworkTicket) {
     <a-page-header
       title="网络策略工单"
       sub-title="防火墙策略申请、审批与下发"
-      style="padding: 0; margin-bottom: 8px"
+      style="padding: 0; margin-bottom: 16px"
     />
     <a-tabs v-model:active-key="activeTab" @change="gridApi.query()">
       <a-tab-pane v-for="tab in tabs" :key="tab.key">
