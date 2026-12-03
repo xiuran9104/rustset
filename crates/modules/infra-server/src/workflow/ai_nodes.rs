@@ -17,10 +17,21 @@ pub(crate) async fn execute_llm(
     payload: &Value,
     context: &mut Value,
 ) -> Result<Value, String> {
-    let model_id = config
-        .get("modelId")
-        .and_then(Value::as_i64)
-        .ok_or("LLM 节点需要 modelId")?;
+    // modelId 未指定时回退首个启用的对话模型（与 MCP 默认对话同款兜底），
+    // 流程定义即可省略 modelId，跨环境无需改流程配置。
+    let model_id = match config.get("modelId").and_then(Value::as_i64) {
+        Some(id) if id > 0 => id,
+        _ => sqlx::query_scalar(
+            "SELECT id FROM ai.model_configs
+             WHERE type='chat' AND status=0
+             ORDER BY id LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| format!("读取对话模型失败：{e}"))?
+        .filter(|id| *id > 0)
+        .ok_or("未配置可用的对话模型（AI 大模型页）")?,
+    };
     let system_prompt = config
         .get("systemPrompt")
         .and_then(Value::as_str)

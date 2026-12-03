@@ -41,7 +41,7 @@ async fn applies_all_migrations_to_empty_postgres() {
         .fetch_one(&pool)
         .await
         .expect("read migration history");
-    assert_eq!(applied, 99);
+    assert_eq!(applied, 100);
     let high_risk_rules: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM infra_high_risk_port_rule WHERE enabled AND deleted = 0",
     )
@@ -617,6 +617,30 @@ async fn applies_all_migrations_to_empty_postgres() {
     .await
     .expect("inspect asset segment dept column");
     assert_eq!(dept_column, 1, "0099 must add the segment dept_id column");
+    // 0100：审批流 AI 风险摘要节点——仅当环境配置了启用对话模型时插入
+    //（新环境未配 AI 不改变流程），云资产/网络策略两条申请流程同规则。
+    let chat_models: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai.model_configs WHERE type='chat' AND status=0",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read chat model configs");
+    let ai_node_flows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM infra_flow_definition
+         WHERE deleted = 0 AND name IN ('云资产申请流程', '网络策略申请流程')
+           AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(definition->'steps') s
+             WHERE s->>'key' = 'ai_summary'
+           )",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read ai summary flows");
+    let expected_flows = if chat_models > 0 { 2 } else { 0 };
+    assert_eq!(
+        ai_node_flows, expected_flows,
+        "0100 must insert the AI summary node into both apply flows iff a chat model is configured"
+    );
     let null_end_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM infra_asset_segment
          WHERE deleted = 0 AND start_ip IS NOT NULL AND end_ip IS NULL",
