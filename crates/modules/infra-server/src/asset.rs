@@ -363,7 +363,10 @@ async fn terminal_delete_list(
 /// 网段表达式解析（0095）：支持单 IP、CIDR（前缀≤32）、全范围
 /// `a.b.c.d-e.f.g.h`、末段简写 `a.b.c.d-nn`；逗号/换行/分号分隔批量。
 /// 返回 (原文展示, start_ip, end_ip)。
-fn parse_ip_expression(text: &str) -> Result<Vec<(String, i64, i64)>, AppError> {
+/// 解析网段表达式（云/物理资产网段与办公网 VLAN 共用）：单 IP / CIDR /
+/// IP 范围（10.1.1.5-10.1.1.20 或 10.1.1.5-50）/ 逗号分号换行批量。
+/// 返回 (原文写法, 起始地址, 结束地址)，单条范围上限约一个 /12。
+pub(crate) fn parse_ip_expression(text: &str) -> Result<Vec<(String, i64, i64)>, AppError> {
     const MAX_SPAN: i64 = 1 << 20; // 单条范围上限：约一个 /12，防误录入超大段
     let mut entries = Vec::new();
     for token in text
@@ -439,6 +442,30 @@ fn build_dept_relations(
     rows.iter().cloned().collect()
 }
 
+/// 严格祖先判定：ancestor 是 descendant 的真上级（不含自身）。
+fn dept_is_strict_ancestor(
+    relations: &std::collections::HashMap<i64, Option<i64>>,
+    ancestor: i64,
+    descendant: i64,
+) -> bool {
+    if ancestor == descendant {
+        return false;
+    }
+    let mut cursor = descendant;
+    for _ in 0..16 {
+        match relations.get(&cursor) {
+            Some(Some(parent)) if *parent > 0 => {
+                if *parent == ancestor {
+                    return true;
+                }
+                cursor = *parent;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// 两个部门是否同链（相等/祖先/后代任一）。
 fn dept_is_related(
     relations: &std::collections::HashMap<i64, Option<i64>>,
@@ -503,10 +530,11 @@ async fn validate_segment_rules(
             }
         }
     }
+    // system_dept 的 tenant_id 未随租户初始化（页面新建为 0），与部门链
+    // 解析同一口径：不按租户过滤。
     let dept_rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT id, parent_id FROM system_dept WHERE tenant_id=$1 AND deleted=0",
+        "SELECT id, parent_id FROM system_dept WHERE deleted=0",
     )
-    .bind(tenant_id)
     .fetch_all(pool)
     .await
     .map_err(|_| AppError::internal("failed to read depts"))?;
@@ -553,15 +581,72 @@ async fn validate_segment_rules(
                     "网段冲突：{expr} 与部门「{name}」的网段 ({cidr}) 归属重叠"
                 )));
             }
-            // 同链嵌套允许；祖先段必须覆盖本段（包含关系）。
-            if dept_is_related(&relations, other_dept, dept_id)
-                && !dept_is_related(&relations, dept_id, other_dept)
-            {
-                if !(other_start <= *start && *end <= other_end) {
+            // 层级方向不变量：祖先段必须严格包含后代段，否则互不相交
+            // （父部门建段不得倒挂进子部门段内，也不得斜切）。
+            let other_dept_id = other_dept.unwrap_or(0);
+            let dept_id_value = dept_id.unwrap_or(0);
+            let new_is_ancestor =
+                dept_is_strict_ancestor(&relations, dept_id_value, other_dept_id);
+            let other_is_ancestor =
+                dept_is_strict_ancestor(&relations, other_dept_id, dept_id_value);
+            if new_is_ancestor || other_is_ancestor {
+                let (anc_start, anc_end, desc_start, desc_end) = if new_is_ancestor {
+                    (*start, *end, other_start, other_end)
+                } else {
+                    (other_start, other_end, *start, *end)
+                };
+                let strictly_contains = anc_start <= desc_start
+                    && desc_end <= anc_end
+                    && (anc_start < desc_start || desc_end < anc_end);
+                if !strictly_contains {
                     let name: String = row.get("name");
                     let cidr: String = row.get("cidr");
                     return Err(AppError::bad_request(format!(
-                        "网段超出上级部门网段范围：{expr} 未包含于 ({cidr})「{name}」"
+                        "网段层级冲突：{expr} 与部门「{name}」的网段 ({cidr}) 必须是父段严格包含子段，或是互不相交"
+                    )));
+                }
+            }
+        }
+    }
+    // 父部门包含关系：祖链（严格上级）上存在同类型已绑段时，每个新段必须
+    // 包含于其中任一段；祖链整链无段时放开（顶层自由建池）。存量段不受影响
+    // （同步模型只校验新增行）。
+    if let Some(dept) = dept_id {
+        let mut ancestors: Vec<i64> = Vec::new();
+        let mut cursor = dept;
+        while let Some(parent) = relations.get(&cursor).copied().flatten() {
+            if ancestors.contains(&parent) {
+                break;
+            }
+            ancestors.push(parent);
+            cursor = parent;
+        }
+        let ancestor_segments: Vec<(i64, i64)> = existing
+            .iter()
+            .filter_map(|row| {
+                let other_type: String = row.get("asset_type");
+                let other_dept: Option<i64> = row.get("dept_id");
+                if other_type != asset_type {
+                    return None;
+                }
+                let owner = other_dept?;
+                if !ancestors.contains(&owner) {
+                    return None;
+                }
+                Some((
+                    row.get::<i64, _>("start_ip"),
+                    row.get::<i64, _>("end_ip"),
+                ))
+            })
+            .collect();
+        if !ancestor_segments.is_empty() {
+            for (expr, start, end) in entries {
+                let contained = ancestor_segments
+                    .iter()
+                    .any(|(s, e)| *s <= *start && *end <= *e);
+                if !contained {
+                    return Err(AppError::bad_request(format!(
+                        "网段超出上级部门网段范围：{expr} 未包含于任一上级部门已绑网段"
                     )));
                 }
             }

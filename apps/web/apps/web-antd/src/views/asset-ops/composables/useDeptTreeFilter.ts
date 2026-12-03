@@ -85,6 +85,41 @@ export function useDeptTreeFilter() {
     return typeof id === 'number' && set.has(id);
   }
 
+  /** 按部门 id 拼出「根 / ... / 当前部门」只读展示路径。 */
+  function getDeptPath(deptId?: number, fallbackName = ''): string {
+    if (!deptId) return fallbackName;
+    const byId = new Map<number, SystemDeptApi.Dept>();
+    for (const dept of depts.value) {
+      if (dept.id !== undefined) byId.set(dept.id, dept);
+    }
+    const parts: string[] = [];
+    const seen = new Set<number>();
+    let current = byId.get(deptId);
+    while (current && current.id !== undefined && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (current.name) parts.unshift(current.name);
+      const parentId = current.parentId;
+      current = parentId ? byId.get(parentId) : undefined;
+    }
+    return parts.length > 0 ? parts.join(' / ') : fallbackName;
+  }
+
+  /** 部门子树 id 集合（本部门 + 全部子孙）；需先 ensureDeptList。 */
+  function subtreeIds(deptId?: number): Set<number> {
+    const set = new Set<number>();
+    if (!deptId) return set;
+    const stack = [deptId];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (set.has(id)) continue;
+      set.add(id);
+      for (const child of childrenMap.value.get(id) ?? []) {
+        stack.push(child);
+      }
+    }
+    return set;
+  }
+
   return {
     selectedDeptId,
     deptIdSet,
@@ -93,5 +128,7 @@ export function useDeptTreeFilter() {
     selectUnassigned,
     matchesDept,
     ensureDeptList,
+    getDeptPath,
+    subtreeIds,
   };
 }

@@ -251,6 +251,9 @@ pub struct UpdateApprovalRuleRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateVlanRequest {
     pub name: String,
+    /// 二层 VLAN 标签已退役为可选元数据（表单不再采集），缺省 100；
+    /// 数据库列保留 NOT NULL，历史行的值原样保留。
+    #[serde(default = "default_vlan_id")]
     pub vlan_id: i32,
     pub cidr: String,
     #[serde(default)]
@@ -262,6 +265,10 @@ pub struct CreateVlanRequest {
     #[serde(default)]
     pub status: i16,
     pub remarks: Option<String>,
+}
+
+fn default_vlan_id() -> i32 {
+    100
 }
 
 update_request!(UpdateVlanRequest, CreateVlanRequest);

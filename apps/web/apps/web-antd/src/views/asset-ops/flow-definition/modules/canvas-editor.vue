@@ -113,7 +113,7 @@ async function loadAIOptions() {
     .catch(() => {});
   // 拉取知识库列表
   requestClient
-    .get<KnowledgeSimpleItem[]>('/ai/knowledge/base/simple-list')
+    .get<KnowledgeSimpleItem[]>('/ai/knowledge/simple-list')
     .then((list) => {
       knowledgeOptions.value = (list ?? []).map((kb) => ({
         label: kb.name,

@@ -41,7 +41,17 @@ async fn applies_all_migrations_to_empty_postgres() {
         .fetch_one(&pool)
         .await
         .expect("read migration history");
-    assert_eq!(applied, 100);
+    assert_eq!(applied, 101);
+    // 0101：办公网IP申报页改版为终端设备工单页，菜单更名 + 路由改 terminal。
+    let terminal_ticket_menu: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system_menu
+         WHERE id = 30385 AND deleted = 0
+           AND name = '终端设备工单' AND path = 'terminal'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read terminal ticket menu baseline");
+    assert_eq!(terminal_ticket_menu, 1, "terminal ticket menu must be renamed once");
     let high_risk_rules: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM infra_high_risk_port_rule WHERE enabled AND deleted = 0",
     )
@@ -1120,8 +1130,8 @@ async fn applies_all_migrations_to_empty_postgres() {
     .expect("read ops-center menu order");
     assert_eq!(
         order_check,
-        "办公网IP申报,资源工单,网络策略工单,审批规则,自动化配置,流程定义,流程实例",
-        "0069 起办公网IP申报独立页排在运营流程最前（员工自服务入口）"
+        "终端设备工单,资源工单,网络策略工单,审批规则,自动化配置,流程定义,流程实例",
+        "0069 起运营流程最前是自服务工单页（0101 更名终端设备工单）"
     );
     rerun_migration_file(&pool, "0056_automation_config.sql").await;
     let automation_types: i64 = sqlx::query_scalar(

@@ -22,6 +22,7 @@ use axum::{
     extract::{Query, State},
 };
 use rustset_framework_common::ApiResponse;
+use rustset_framework_database::{BindIn, expand_in_placeholders};
 use rustset_framework_security::CurrentUser;
 use rustset_framework_tenant::TenantContext;
 use rustset_framework_web::AppError;
@@ -41,25 +42,64 @@ const DEPT_CHAIN_MAX_DEPTH: i32 = 8;
 
 // ==================== 纯函数：IPv4 / CIDR 工具 ====================
 
-/// 解析 IPv4 CIDR 为 (网络地址, 广播地址)，掩码外主机位归零/归一。
+/// 解析 IPv4 网段为 (起始地址, 结束地址)。支持 CIDR（a.b.c.d/nn，掩码外
+/// 主机位归零/归一）、IP 范围（a.b.c.d-e.f.g.h 或末段短式 a.b.c.d-50）
+/// 与单 IP（等价 /32）。
 fn cidr_bounds(cidr: &str) -> Option<(u32, u32)> {
-    let (addr, prefix) = cidr.split_once('/')?;
-    let prefix: u8 = prefix.trim().parse().ok()?;
-    if prefix > 32 {
-        return None;
-    }
-    let ip: Ipv4Addr = addr.trim().parse().ok()?;
-    let mask = if prefix == 0 {
-        0
+    let text = cidr.trim();
+    if let Some((addr, prefix)) = text.split_once('/') {
+        let prefix: u8 = prefix.trim().parse().ok()?;
+        if prefix > 32 {
+            return None;
+        }
+        let ip: Ipv4Addr = addr.trim().parse().ok()?;
+        let mask = if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix as u32)
+        };
+        let network = u32::from(ip) & mask;
+        Some((network, network | !mask))
+    } else if let Some((left, right)) = text.split_once('-') {
+        let base: Ipv4Addr = left.trim().parse().ok()?;
+        let right = right.trim();
+        let end = if right.contains('.') {
+            right.parse::<Ipv4Addr>().ok()?
+        } else {
+            let last: u8 = right.parse().ok()?;
+            Ipv4Addr::new(
+                base.octets()[0],
+                base.octets()[1],
+                base.octets()[2],
+                last,
+            )
+        };
+        let (start, end) = (u32::from(base), u32::from(end));
+        (start <= end).then_some((start, end))
     } else {
-        u32::MAX << (32 - prefix as u32)
-    };
-    let network = u32::from(ip) & mask;
-    Some((network, network | !mask))
+        let ip: Ipv4Addr = text.parse().ok()?;
+        let value = u32::from(ip);
+        Some((value, value))
+    }
 }
 
 fn ip_to_u32(ip: &str) -> Option<u32> {
     ip.trim().parse::<Ipv4Addr>().ok().map(u32::from)
+}
+
+/// 可分配的地址范围：CIDR 常规段挖掉网络地址与广播地址；/31、/32 主机段
+/// 与范围/单 IP 写法（无掩码概念）段内地址全部可用。
+fn usable_bounds(cidr: &str) -> Option<(u32, u32)> {
+    let (network, broadcast) = cidr_bounds(cidr)?;
+    if let Some((_, prefix)) = cidr.trim().split_once('/') {
+        let prefix: u8 = prefix.trim().parse().ok()?;
+        if prefix >= 31 {
+            return Some((network, broadcast));
+        }
+        Some((network.checked_add(1)?, broadcast.checked_sub(1)?))
+    } else {
+        Some((network, broadcast))
+    }
 }
 
 fn u32_to_ip(value: u32) -> String {
@@ -112,9 +152,110 @@ fn cidr_overlaps(a: (u32, u32), b: (u32, u32)) -> bool {
     a.0 <= b.1 && b.0 <= a.1
 }
 
+/// 跨 VLAN 段交叠是否属于父子划分（严格包含）：子部门从上级大段里切出
+/// 更小的段放行；范围完全相同（同池重复绑）或部分交叠（斜切）有分配归属
+/// 歧义，一律拒绝。
+fn overlap_is_carve_out(a: (u32, u32), b: (u32, u32)) -> bool {
+    a != b && ((a.0 >= b.0 && a.1 <= b.1) || (b.0 >= a.0 && b.1 <= a.1))
+}
+
 /// 取最小空闲地址：first..=last 中第一个不在 blocked 集合里的。
 fn pick_free_address(first: u32, last: u32, blocked: &BTreeSet<u32>) -> Option<u32> {
     (first..=last).find(|ip| !blocked.contains(ip))
+}
+
+/// 严格落在 bounds 内的其他 VLAN 段（同租户、排除自身）。子网划分场景下
+/// 这些范围已划给下级池，上级池自动分配与指定地址都必须跳过，防止同址
+/// 双分配（重叠校验只放行严格包含，故此处无需再判包含方向）。
+async fn nested_vlan_ranges(
+    pool: &sqlx::PgPool,
+    tenant_id: i64,
+    vlan_pk: i64,
+    bounds: (u32, u32),
+) -> Result<Vec<(u32, u32)>, String> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT cidr FROM infra_vlan WHERE tenant_id=$1 AND deleted=0 AND id <> $2",
+    )
+    .bind(tenant_id)
+    .bind(vlan_pk)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("读取子网段失败: {e}"))?;
+    Ok(rows
+        .iter()
+        .filter_map(|cidr| cidr_bounds(cidr))
+        .filter(|span| span.0 >= bounds.0 && span.1 <= bounds.1)
+        .collect())
+}
+
+/// 父部门包含关系：部门树自上而下分配——绑定部门的祖链上存在已绑段时，
+/// 每个新段必须包含于其中任一段；祖链整链无段时放开（顶层自由建池）。
+/// 上级沿用的存量段不受影响（同步模型只校验新增行）。
+async fn ensure_within_ancestor_segments(
+    pool: &sqlx::PgPool,
+    tenant_id: i64,
+    dept_ids: &[i64],
+    exclude_vlan_id: Option<i64>,
+    entries: &[(String, u32, u32)],
+) -> Result<(), AppError> {
+    if dept_ids.is_empty() || entries.is_empty() {
+        return Ok(());
+    }
+    let dept_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, parent_id FROM system_dept WHERE deleted=0",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read depts"))?;
+    let parents: HashMap<i64, i64> = dept_rows.into_iter().collect();
+    // 各绑定部门的祖链（严格上级，不含自身）。
+    let mut ancestors: Vec<i64> = Vec::new();
+    for &dept_id in dept_ids {
+        let mut cursor = dept_id;
+        while let Some(&parent) = parents.get(&cursor) {
+            if parent <= 0 || ancestors.contains(&parent) {
+                break;
+            }
+            ancestors.push(parent);
+            cursor = parent;
+        }
+    }
+    if ancestors.is_empty() {
+        return Ok(());
+    }
+    // 祖链部门绑定的段（排除自身，更新场景）。
+    let placeholders = expand_in_placeholders(&ancestors, 2);
+    let sql = format!(
+        "SELECT v.id, v.cidr FROM infra_vlan v
+         JOIN infra_vlan_dept b ON b.vlan_id=v.id AND b.tenant_id=v.tenant_id AND b.deleted=0
+         WHERE v.tenant_id=$1 AND v.deleted=0 AND b.dept_id IN ({placeholders})"
+    );
+    let mut query =
+        sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(sql)).bind(tenant_id);
+    query = query.bind_in(&ancestors);
+    let rows: Vec<(i64, String)> = query
+        .fetch_all(pool)
+        .await
+        .map_err(|_| AppError::internal("failed to read ancestor vlans"))?;
+    let ancestor_segments: Vec<(u32, u32)> = rows
+        .into_iter()
+        .filter(|(id, _)| exclude_vlan_id != Some(*id))
+        .filter_map(|(_, cidr)| cidr_bounds(&cidr))
+        .collect();
+    if ancestor_segments.is_empty() {
+        return Ok(());
+    }
+    for (expr, start, end) in entries {
+        let contained = ancestor_segments
+            .iter()
+            .any(|(s, e)| *s <= *start && *end <= *e);
+        if !contained {
+            return Err(AppError::bad_request(format!(
+                "网段超出上级部门网段范围：{expr} 未包含于任一上级部门已绑网段"
+            )));
+        }
+    }
+    Ok(())
 }
 
 // ==================== 校验（CRUD 入口） ====================
@@ -131,17 +272,34 @@ fn validate_vlan_request(
         return Err(AppError::bad_request("VLAN ID 必须在 1-4094 之间"));
     }
     let Some((network, broadcast)) = cidr_bounds(&request.cidr) else {
-        return Err(AppError::bad_request("网段格式无效，示例：192.168.1.0/24"));
+        return Err(AppError::bad_request(
+            "网段格式无效，示例：192.168.1.0/24 或 10.191.0.0-10.191.255.255",
+        ));
     };
     let prefix = request
         .cidr
         .split_once('/')
         .and_then(|(_, p)| p.trim().parse::<u8>().ok())
         .unwrap_or(32);
-    if !(8..=30).contains(&prefix) {
-        return Err(AppError::bad_request("网段前缀须在 /8 - /30 之间"));
+    if request.cidr.contains('/') {
+        if !(8..=32).contains(&prefix) {
+            return Err(AppError::bad_request("网段前缀须在 /8 - /32 之间"));
+        }
+    } else {
+        // 范围/单 IP 写法：总量上限与资产网段解析器一致（约一个 /12）。
+        const MAX_RANGE_SPAN: i64 = 1 << 20;
+        let span = (broadcast as i64) - (network as i64);
+        if span > MAX_RANGE_SPAN {
+            return Err(AppError::bad_request(
+                "网段范围过大（上限 1048576 个地址）",
+            ));
+        }
     }
-    let (first, last) = (network + 1, broadcast - 1);
+    let Some((first, last)) = usable_bounds(&request.cidr) else {
+        return Err(AppError::bad_request(
+            "网段格式无效，示例：192.168.1.0/24 或 10.191.0.0-10.191.255.255",
+        ));
+    };
     if first > last {
         return Err(AppError::bad_request("网段过小，无可用主机地址"));
     }
@@ -150,7 +308,9 @@ fn validate_vlan_request(
         let Some(gw) = ip_to_u32(gateway) else {
             return Err(AppError::bad_request("网关地址格式无效"));
         };
-        if !(first..=last).contains(&gw) {
+        // 主机段（/31、/32）网关天然在段外（本段只含主机自身/对端），不校验
+        // 范围；常规段仍要求网关落在可用地址范围内。
+        if prefix < 31 && !(first..=last).contains(&gw) {
             return Err(AppError::bad_request("网关必须在网段可用范围内"));
         }
     }
@@ -300,16 +460,17 @@ pub(crate) async fn allocate_for_instance(
         None => candidates.first().unwrap(),
     };
 
-    let Some((network, broadcast)) = cidr_bounds(&vlan.cidr) else {
+    let Some((first, last)) = usable_bounds(&vlan.cidr) else {
         return Err(format!("VLAN「{}」网段配置无效：{}", vlan.name, vlan.cidr));
     };
-    let (first, last) = (network + 1, broadcast - 1);
     if first > last {
         return Err(format!("VLAN「{}」网段过小，无可用地址", vlan.name));
     }
     let reserved = parse_reserved_ranges(&vlan.reserved_ranges).unwrap_or_default();
     let reserved = clamp_ranges(&reserved, first, last);
     let gateway_u32 = ip_to_u32(&vlan.gateway);
+    // 子网划分隔离：本段内更小的下级段范围一律视为已占用。
+    let nested = nested_vlan_ranges(pool, tenant.id(), vlan.id, (first, last)).await?;
 
     let mut tx = pool
         .begin()
@@ -345,6 +506,7 @@ pub(crate) async fn allocate_for_instance(
             if occupied.contains(&ip)
                 || gateway_u32 == Some(ip)
                 || reserved.iter().any(|(s, e)| *s <= ip && ip <= *e)
+                || nested.iter().any(|(s, e)| *s <= ip && ip <= *e)
             {
                 return Err(format!("指定地址 {requested} 已被占用或保留"));
             }
@@ -361,9 +523,12 @@ pub(crate) async fn allocate_for_instance(
         tracing::warn!(instance_id, requested, "requestedIp 格式无效，转自动分配");
     }
 
-    // 自动分配：占用集合 + 排除集，取最小空闲；唯一索引冲突时换号重试。
+    // 自动分配：占用集合 + 排除集 + 下级子段，取最小空闲；唯一索引冲突时换号重试。
     let mut blocked: BTreeSet<u32> = BTreeSet::new();
     for (start, end) in &reserved {
+        blocked.extend(*start..=*end);
+    }
+    for (start, end) in &nested {
         blocked.extend(*start..=*end);
     }
     if let Some(gw) = gateway_u32 {
@@ -563,7 +728,8 @@ pub(crate) async fn reassign_terminal_ip(
     let Some(ip) = ip_to_u32(new_ip) else {
         return Err(format!("新 IP 格式无效：{new_ip}"));
     };
-    // 新地址所属 VLAN：取启用 VLAN 中第一个包含它的网段。
+    // 新地址所属 VLAN：取启用 VLAN 中包含它且最精确（跨度最小）的网段，
+    // 子网划分时落入子段池而非上级大池。
     let rows: Vec<(i64, String)> =
         sqlx::query_as("SELECT id, cidr FROM infra_vlan WHERE tenant_id=$1 AND deleted=0 AND status=0 ORDER BY id")
             .bind(tenant_id)
@@ -571,8 +737,13 @@ pub(crate) async fn reassign_terminal_ip(
             .await
             .map_err(|e| e.to_string())?;
     let Some((vlan_pk, cidr)) = rows
-        .into_iter()
-        .find(|(_, c)| cidr_bounds(c).is_some_and(|(net, bcast)| ip >= net && ip <= bcast))
+        .iter()
+        .filter_map(|(id, c)| cidr_bounds(c).map(|b| (b.1 - b.0, *id, c)))
+        .filter(|(_, _, c)| {
+            cidr_bounds(c).is_some_and(|(net, bcast)| ip >= net && ip <= bcast)
+        })
+        .min_by_key(|(span, _, _)| *span)
+        .map(|(_, id, c)| (id, c.clone()))
     else {
         // 网段外地址：让出旧地址（回池），台账直存新地址。
         release_for_terminal(pool, tenant_id, mac, terminal_id).await;
@@ -746,10 +917,9 @@ async fn vlan_usage(
     .map_err(|_| AppError::internal("failed to read vlan"))?
     .ok_or_else(|| AppError::not_found("VLAN 不存在"))?;
     let cidr: String = vlan.get("cidr");
-    let Some((network, broadcast)) = cidr_bounds(&cidr) else {
+    let Some((first, last)) = usable_bounds(&cidr) else {
         return Err(AppError::internal("VLAN 网段配置无效"));
     };
-    let (first, last) = (network + 1, broadcast - 1);
     let reserved =
         parse_reserved_ranges(&vlan.get::<String, _>("reserved_ranges")).unwrap_or_default();
     let reserved = clamp_ranges(&reserved, first, last);
@@ -791,13 +961,70 @@ async fn vlan_usage(
     }))))
 }
 
-/// 网段重叠校验（排除自身）。跨 VLAN 重叠会让同一地址在两个池内各自
-/// 通过唯一索引校验而重复入账，必须在入口挡住。
+/// 严格祖先判定：ancestor 是 descendant 的真上级（不含自身）。
+fn dept_is_strict_ancestor(
+    parent_map: &HashMap<i64, i64>,
+    ancestor: i64,
+    descendant: i64,
+) -> bool {
+    if ancestor == descendant {
+        return false;
+    }
+    let mut cursor = descendant;
+    let mut hops = 0;
+    while let Some(&parent) = parent_map.get(&cursor) {
+        if parent <= 0 || hops > 16 {
+            return false;
+        }
+        if parent == ancestor {
+            return true;
+        }
+        cursor = parent;
+        hops += 1;
+    }
+    false
+}
+
+/// 部门祖链（含自身）：沿 parent_id 上溯，防环。
+fn dept_ancestors_or_self(parent_map: &HashMap<i64, i64>, dept_id: i64) -> HashSet<i64> {    let mut chain = HashSet::new();
+    let mut cursor = Some(dept_id);
+    while let Some(id) = cursor {
+        if !chain.insert(id) {
+            break;
+        }
+        cursor = parent_map.get(&id).copied();
+    }
+    chain
+}
+
+/// 两组部门绑定是否在同一条祖链上（一方是另一方的上级或同部门）。
+fn dept_lineage_related(a: &[i64], b: &[i64], parent_map: &HashMap<i64, i64>) -> bool {
+    for dept_id in a {
+        let chain = dept_ancestors_or_self(parent_map, *dept_id);
+        if b.iter().any(|other| chain.contains(other)) {
+            return true;
+        }
+    }
+    for dept_id in b {
+        let chain = dept_ancestors_or_self(parent_map, *dept_id);
+        if a.iter().any(|other| chain.contains(other)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 网段重叠校验（排除自身）。跨 VLAN 部分交叠/完全相同会让同一地址在两
+/// 个池内各自通过唯一索引校验而重复入账，必须在入口挡住；严格包含视为
+/// 子网划分放行，但要求两个 VLAN 的部门在同一条祖链上（子部门从上级
+/// 段里切块）——跨分支（兄弟部门）切块仍拒绝。分配侧由 nested_vlan_ranges
+/// 隔离。
 async fn ensure_no_overlap(
     pool: &sqlx::PgPool,
     tenant_id: i64,
     cidr: &str,
     exclude_id: Option<i64>,
+    dept_ids: &[i64],
 ) -> Result<(), AppError> {
     let Some(bounds) = cidr_bounds(cidr) else {
         return Err(AppError::bad_request("网段格式无效"));
@@ -809,16 +1036,84 @@ async fn ensure_no_overlap(
     .fetch_all(pool)
     .await
     .map_err(|_| AppError::internal("failed to list vlans"))?;
+    // 部门祖链判定数据：VLAN→绑定部门、部门→父部门（dept 表不按租户过滤，
+    // 与部门链解析同一口径）。
+    let bindings: HashMap<i64, Vec<i64>> = {
+        let pairs: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT vlan_id, dept_id FROM infra_vlan_dept
+             WHERE tenant_id=$1 AND deleted=0",
+        )
+        .bind(tenant_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| AppError::internal("failed to list vlan depts"))?;
+        let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
+        for (vlan_id, dept_id) in pairs {
+            map.entry(vlan_id).or_default().push(dept_id);
+        }
+        map
+    };
+    let parent_map: HashMap<i64, i64> = sqlx::query_as(
+        "SELECT id, parent_id FROM system_dept WHERE deleted=0",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| AppError::internal("failed to read depts"))?
+    .into_iter()
+    .collect();
     for (id, name, other_cidr) in rows {
         if exclude_id == Some(id) {
             continue;
         }
-        if let Some(other) = cidr_bounds(&other_cidr) {
-            if cidr_overlaps(bounds, other) {
-                return Err(AppError::bad_request(format!(
-                    "网段与 VLAN「{name}」（{other_cidr}）重叠"
-                )));
-            }
+        let Some(other) = cidr_bounds(&other_cidr) else {
+            continue;
+        };
+        if !cidr_overlaps(bounds, other) {
+            continue;
+        }
+        if !overlap_is_carve_out(bounds, other) {
+            return Err(AppError::bad_request(format!(
+                "网段与 VLAN「{name}」（{other_cidr}）重叠"
+            )));
+        }
+        // 子网划分：仅限同一条部门祖链（本部门/上级/下级）。
+        let Some(other_depts) = bindings.get(&id) else {
+            return Err(AppError::bad_request(format!(
+                "网段与 VLAN「{name}」（{other_cidr}）重叠：对方未绑定部门，无法做子网划分"
+            )));
+        };
+        if dept_ids.is_empty() {
+            return Err(AppError::bad_request(
+                "请先选择归属部门：仅可在本部门（或其上级/下级）已绑网段内做子网划分",
+            ));
+        }
+        if !dept_lineage_related(dept_ids, other_depts, &parent_map) {
+            return Err(AppError::bad_request(format!(
+                "网段与 VLAN「{name}」（{other_cidr}）重叠：仅可在本部门（或其上级/下级）已绑网段内做子网划分"
+            )));
+        }
+        // 层级方向不变量：祖先段必须严格包含后代段，否则互不相交。
+        // 父部门新建段不得倒挂进子部门段内，也不得与子部门段斜切。
+        let new_contains_other = bounds.0 <= other.0 && other.1 <= bounds.1;
+        let new_is_ancestor = dept_ids.iter().any(|d| {
+            other_depts
+                .iter()
+                .any(|o| dept_is_strict_ancestor(&parent_map, *d, *o))
+        });
+        let new_is_descendant = dept_ids.iter().any(|d| {
+            other_depts
+                .iter()
+                .any(|o| dept_is_strict_ancestor(&parent_map, *o, *d))
+        });
+        if new_is_ancestor && !new_contains_other {
+            return Err(AppError::bad_request(format!(
+                "网段层级冲突：新段必须包含下级部门「{name}」已绑网段（{other_cidr}），或是互不相交"
+            )));
+        }
+        if new_is_descendant && new_contains_other {
+            return Err(AppError::bad_request(format!(
+                "网段层级冲突：新段嵌套在下级部门「{name}」已绑网段（{other_cidr}）内，父部门段不得倒挂"
+            )));
         }
     }
     Ok(())
@@ -830,45 +1125,127 @@ async fn vlan_create(
     Json(request): Json<CreateVlanRequest>,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
     let tenant = TenantContext::from_user(&user)?;
-    validate_vlan_request(&request)?;
-    ensure_no_overlap(&state.pool, tenant.id(), &request.cidr, None).await?;
+    // IP地址范围支持批量（分号/逗号/换行分隔的多条 CIDR/范围/单 IP），
+    // 每条各建一行 VLAN（名称/VLAN ID/网关/部门绑定共享），同范围去重。
+    let entries = crate::asset::parse_ip_expression(&request.cidr)?;
+    let mut unique: Vec<(String, i64, i64)> = Vec::new();
+    for (expr, start, end) in entries {
+        if unique.iter().any(|(_, s, e)| *s == start && *e == end) {
+            continue;
+        }
+        unique.push((expr, start, end));
+    }
+    // 批量内部不允许斜切（部分交叠）；包含关系合法（同批同部门，同链）。
+    for (index, (_, start, end)) in unique.iter().enumerate() {
+        for (_, other_start, other_end) in unique.iter().skip(index + 1) {
+            let bounds = (*start as u32, *end as u32);
+            let other = (*other_start as u32, *other_end as u32);
+            if cidr_overlaps(bounds, other) && !overlap_is_carve_out(bounds, other) {
+                return Err(AppError::bad_request(
+                    "批量网段之间存在部分交叠，请拆分后分条录入",
+                ));
+            }
+        }
+    }
+    // 父部门包含关系：子部门的段必须落在上级已绑段内。
+    let unique_ranges: Vec<(String, u32, u32)> = unique
+        .iter()
+        .map(|(expr, start, end)| (expr.clone(), *start as u32, *end as u32))
+        .collect();
+    ensure_within_ancestor_segments(
+        &state.pool,
+        tenant.id(),
+        &request.dept_ids,
+        None,
+        &unique_ranges,
+    )
+    .await?;
     let mut tx = state
         .pool
         .begin()
         .await
         .map_err(|_| AppError::internal("failed to begin transaction"))?;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO infra_vlan
-             (name, vlan_id, cidr, gateway, reserved_ranges, status, remarks, creator, updater, tenant_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9) RETURNING id",
-    )
-    .bind(request.name.trim())
-    .bind(request.vlan_id)
-    .bind(request.cidr.trim())
-    .bind(request.gateway.trim())
-    .bind(request.reserved_ranges.trim())
-    .bind(request.status)
-    .bind(request.remarks.as_deref().map(str::trim))
-    .bind(&user.username)
-    .bind(tenant.id())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| AppError::bad_request(format!("创建 VLAN 失败: {e}")))?;
-    bind_depts(&mut tx, tenant.id(), id, &request.dept_ids, &user.username).await?;
+    let mut created = 0usize;
+    let mut first_id = String::new();
+    for (expr, _, _) in &unique {
+        let entry = CreateVlanRequest {
+            cidr: expr.clone(),
+            ..request.clone()
+        };
+        validate_vlan_request(&entry)?;
+        ensure_no_overlap(
+            &state.pool,
+            tenant.id(),
+            expr,
+            None,
+            &request.dept_ids,
+        )
+        .await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO infra_vlan
+                 (name, vlan_id, cidr, gateway, reserved_ranges, status, remarks, creator, updater, tenant_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9) RETURNING id",
+        )
+        .bind(request.name.trim())
+        .bind(request.vlan_id)
+        .bind(expr.trim())
+        .bind(request.gateway.trim())
+        .bind(request.reserved_ranges.trim())
+        .bind(request.status)
+        .bind(request.remarks.as_deref().map(str::trim))
+        .bind(&user.username)
+        .bind(tenant.id())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::bad_request(format!("创建 VLAN 失败: {e}")))?;
+        bind_depts(&mut tx, tenant.id(), id, &request.dept_ids, &user.username).await?;
+        if first_id.is_empty() {
+            first_id = id.to_string();
+        }
+        created += 1;
+    }
     tx.commit()
         .await
         .map_err(|_| AppError::internal("failed to commit vlan"))?;
-    Ok(Json(ApiResponse::new(id.to_string())))
+    Ok(Json(ApiResponse::new(first_id)))
 }
 
 async fn vlan_update(
     State(state): State<InfraState>,
     user: CurrentUser,
-    Json(request): Json<rustset_infra_api::UpdateVlanRequest>,
+    Json(mut request): Json<rustset_infra_api::UpdateVlanRequest>,
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     let tenant = TenantContext::from_user(&user)?;
+    // 编辑仅支持单一表达式（CIDR/范围/单 IP）；批量请走新增。
+    let entries = crate::asset::parse_ip_expression(&request.data.cidr)?;
+    if entries.len() != 1 {
+        return Err(AppError::bad_request(
+            "编辑仅支持单一网段表达式，批量请使用新增",
+        ));
+    }
+    request.data.cidr = entries[0].0.clone();
     validate_vlan_request(&request.data)?;
-    ensure_no_overlap(&state.pool, tenant.id(), &request.data.cidr, Some(request.id)).await?;
+    let (entry_start, entry_end) = {
+        let bounds = cidr_bounds(&request.data.cidr)
+            .ok_or_else(|| AppError::bad_request("网段格式无效"))?;
+        (bounds.0, bounds.1)
+    };
+    ensure_within_ancestor_segments(
+        &state.pool,
+        tenant.id(),
+        &request.data.dept_ids,
+        Some(request.id),
+        &[(request.data.cidr.clone(), entry_start, entry_end)],
+    )
+    .await?;
+    ensure_no_overlap(
+        &state.pool,
+        tenant.id(),
+        &request.data.cidr,
+        Some(request.id),
+        &request.data.dept_ids,
+    )
+    .await?;
     let mut tx = state
         .pool
         .begin()
@@ -1035,10 +1412,9 @@ async fn allocation_update(
     let vlan_id: i64 = row.get("vlan_id");
     let old_ip: String = row.get("ip_address");
     let cidr: String = row.get("cidr");
-    let Some((network, broadcast)) = cidr_bounds(&cidr) else {
+    let Some((first, last)) = usable_bounds(&cidr) else {
         return Err(AppError::internal("VLAN 网段配置无效"));
     };
-    let (first, last) = (network + 1, broadcast - 1);
     if !(first..=last).contains(&ip) {
         return Err(AppError::bad_request(format!("新地址不在网段 {cidr} 内")));
     }
@@ -1165,7 +1541,14 @@ mod tests {
         assert_eq!(cidr_bounds("10.0.0.5/8"), Some((0x0A00_0000, 0x0AFF_FFFF)));
         assert_eq!(cidr_bounds("1.2.3.4/32"), Some((0x0102_0304, 0x0102_0304)));
         assert_eq!(cidr_bounds("192.168.1.0/33"), None);
-        assert_eq!(cidr_bounds("192.168.1.0"), None);
+        // 单 IP 与范围写法（0102 起支持，与资产网段表达式同格式）。
+        assert_eq!(cidr_bounds("10.177.1.2"), Some((0x0AB1_0102, 0x0AB1_0102)));
+        assert_eq!(
+            cidr_bounds("10.191.0.0-10.191.255.255"),
+            Some((0x0ABF_0000, 0x0ABF_FFFF))
+        );
+        assert_eq!(cidr_bounds("10.1.1.5-50"), Some((0x0A01_0105, 0x0A01_0132)));
+        assert_eq!(cidr_bounds("10.1.1.50-5"), None);
         assert_eq!(cidr_bounds("999.1.1.0/24"), None);
     }
 
@@ -1247,6 +1630,40 @@ mod tests {
     }
 
     #[test]
+    fn dept_lineage_related_only_on_same_chain() {
+        // RustSet → 深圳总公司 → 研发部门；RustSet → 长沙分公司。
+        let parent_map: HashMap<i64, i64> = HashMap::from([
+            (101, 1), // 深圳总公司 → RustSet
+            (102, 1), // 长沙分公司 → RustSet
+            (103, 101), // 研发部门 → 深圳总公司
+            (1, 0),
+        ]);
+        let hq = [101];
+        let dev = [103];
+        let changsha = [102];
+        assert!(dept_lineage_related(&dev, &hq, &parent_map), "下级切块于上级段");
+        assert!(dept_lineage_related(&hq, &dev, &parent_map), "上级段含下级切块（编辑父段）");
+        assert!(
+            !dept_lineage_related(&dev, &changsha, &parent_map),
+            "跨分支（兄弟部门）切块拒绝"
+        );
+    }
+
+    #[test]
+    fn overlap_is_carve_out_only_for_strict_containment() {
+        let parent = (u32::from(Ipv4Addr::new(10, 177, 0, 0)), u32::from(Ipv4Addr::new(10, 177, 255, 255)));
+        let child = (u32::from(Ipv4Addr::new(10, 177, 1, 2)), u32::from(Ipv4Addr::new(10, 177, 1, 2)));
+        let small = (u32::from(Ipv4Addr::new(10, 177, 1, 1)), u32::from(Ipv4Addr::new(10, 177, 1, 3)));
+        let slant_a = (u32::from(Ipv4Addr::new(10, 177, 1, 1)), u32::from(Ipv4Addr::new(10, 177, 1, 3)));
+        let slant_b = (u32::from(Ipv4Addr::new(10, 177, 1, 2)), u32::from(Ipv4Addr::new(10, 177, 1, 4)));
+        assert!(overlap_is_carve_out(child, parent), "子段含于父段：子网划分放行");
+        assert!(overlap_is_carve_out(parent, child), "父段含子段：同义放行");
+        assert!(overlap_is_carve_out(child, small), "子段含于小段：同为父子划分放行");
+        assert!(!overlap_is_carve_out(parent, parent), "范围相同：同池重复绑拒绝");
+        assert!(!overlap_is_carve_out(slant_a, slant_b), "部分交叠（斜切）拒绝");
+    }
+
+    #[test]
     fn validate_vlan_request_enforces_bounds() {
         let valid = CreateVlanRequest {
             name: "办公网研发".to_string(),
@@ -1261,12 +1678,51 @@ mod tests {
         let (_, last, reserved) = validate_vlan_request(&valid).unwrap();
         assert_eq!(last, ip_to_u32("192.168.1.254").unwrap());
         assert_eq!(reserved.len(), 1);
+        // /31、/32 主机段：段内地址全部可分配（0102 放宽，单 IP 绑定场景）。
+        let single = CreateVlanRequest {
+            cidr: "10.177.1.2/32".to_string(),
+            gateway: "10.177.1.1".to_string(),
+            reserved_ranges: String::new(),
+            ..valid.clone()
+        };
+        let (first, last, _) = validate_vlan_request(&single).unwrap();
+        assert_eq!(first, ip_to_u32("10.177.1.2").unwrap());
+        assert_eq!(last, ip_to_u32("10.177.1.2").unwrap());
+        let p2p = CreateVlanRequest {
+            cidr: "10.0.0.10/31".to_string(),
+            gateway: "10.0.0.9".to_string(),
+            reserved_ranges: String::new(),
+            ..valid.clone()
+        };
+        let (first, last, _) = validate_vlan_request(&p2p).unwrap();
+        assert_eq!(first, ip_to_u32("10.0.0.10").unwrap());
+        assert_eq!(last, ip_to_u32("10.0.0.11").unwrap());
+        // 范围/单 IP 写法：全部地址可用（无网络/广播位概念）。
+        let ranged = CreateVlanRequest {
+            cidr: "10.191.0.0-10.191.0.3".to_string(),
+            gateway: String::new(),
+            reserved_ranges: String::new(),
+            ..valid.clone()
+        };
+        let (first, last, _) = validate_vlan_request(&ranged).unwrap();
+        assert_eq!(first, ip_to_u32("10.191.0.0").unwrap());
+        assert_eq!(last, ip_to_u32("10.191.0.3").unwrap());
+        let bare_single = CreateVlanRequest {
+            cidr: "10.177.1.2".to_string(),
+            gateway: String::new(),
+            reserved_ranges: String::new(),
+            ..valid.clone()
+        };
+        let (first, last, _) = validate_vlan_request(&bare_single).unwrap();
+        assert_eq!(first, ip_to_u32("10.177.1.2").unwrap());
+        assert_eq!(last, ip_to_u32("10.177.1.2").unwrap());
         let cases: Vec<(&str, CreateVlanRequest)> = vec![
             ("vlan_id 0", CreateVlanRequest { vlan_id: 0, ..valid.clone() }),
             ("vlan_id 4095", CreateVlanRequest { vlan_id: 4095, ..valid.clone() }),
-            ("bad cidr", CreateVlanRequest { cidr: "192.168.1.0".to_string(), ..valid.clone() }),
+            ("bad cidr", CreateVlanRequest { cidr: "192.168.1.999/24".to_string(), ..valid.clone() }),
             ("prefix too small", CreateVlanRequest { cidr: "10.0.0.0/7".to_string(), ..valid.clone() }),
-            ("prefix too big", CreateVlanRequest { cidr: "10.0.0.0/31".to_string(), ..valid.clone() }),
+            ("prefix too big", CreateVlanRequest { cidr: "10.0.0.0/33".to_string(), ..valid.clone() }),
+            ("range too big", CreateVlanRequest { cidr: "10.0.0.1-11.0.0.1".to_string(), ..valid.clone() }),
             (
                 "gateway outside",
                 CreateVlanRequest { gateway: "10.0.0.1".to_string(), ..valid.clone() },

@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 /**
- * 办公网IP申报独立页（普通员工自服务入口，UI 与资源工单页同构）：
+ * 终端设备工单页（0101 由办公网IP申报页改版，普通员工自服务入口，
+ * UI 与资源工单页同构）：
  * - 操作区：发起申报 + 关键字搜索 + 刷新
  * - 页签：全部申报 / 待我审批 / 待配置 / 待交付 / 已完成（带计数徽章）
  * - 富表格：申报人/部门/设备 MAC/申请 IP/接入区域等 payload 字段直出
@@ -233,7 +234,7 @@ async function load() {
 }
 
 const tabs = computed(() => [
-  { count: instances.value.length, key: 'all', label: '全部申报' },
+  { count: instances.value.length, key: 'all', label: '全部工单' },
   { count: todos.value.length, key: 'approval', label: '待我审批' },
   {
     count: instances.value.filter(
@@ -332,7 +333,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
     columns: [
       { type: 'checkbox', width: 40 },
       { type: 'seq', width: 50, title: '序号' },
-      { field: 'title', title: '申报', minWidth: 180 },
+      { field: 'title', title: '工单', minWidth: 180 },
       { field: 'applicant', title: '申报人', width: 100, slots: { default: 'applicant' } },
       { field: 'department', title: '部门', minWidth: 110 },
       { field: 'macAddress', title: '设备 MAC', minWidth: 160, slots: { default: 'mac' } },
@@ -478,7 +479,7 @@ async function submitChange() {
 <template>
   <Page auto-content-height>
     <a-page-header
-      title="办公网 IP 申报"
+      title="终端设备工单"
       sub-title="终端入网登记 · 审批 → 配置（分配IP）→ 交付（开通确认）"
       style="padding: 0; margin-bottom: 16px"
     />
@@ -495,7 +496,7 @@ async function submitChange() {
         </a-tab-pane>
       </a-tabs>
 
-      <Grid table-title="办公网 IP 申报">
+      <Grid table-title="终端设备工单">
         <template #toolbar-tools>
           <TableAction
             :actions="[
@@ -624,7 +625,7 @@ async function submitChange() {
       <!-- 详情：步骤条 + 申报字段 + 处理时间线 -->
       <a-modal
         v-model:open="detailVisible"
-        :title="detail.instance ? `F${detail.instance.id} ${detail.instance.title}` : '申报详情'"
+        :title="detail.instance ? `F${detail.instance.id} ${detail.instance.title}` : '工单详情'"
         width="760px"
         :footer="null"
       >

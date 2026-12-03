@@ -6,7 +6,7 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { SystemDeptApi } from '#/api/system/dept';
 
-import { onActivated, reactive, ref } from 'vue';
+import { computed, onActivated, reactive, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 import { downloadFileFromBlobPart, handleTree } from '@vben/utils';
@@ -25,6 +25,7 @@ import { router } from '#/router';
 import { requestClient } from '#/api/request';
 import { DeptTreeSelect } from '#/views/system/dept/components';
 import ExcelImportModal from '../components/ExcelImportModal.vue';
+import IpSegmentConfigModal from '../components/IpSegmentConfigModal.vue';
 import { useDeptTreeFilter } from '../composables/useDeptTreeFilter';
 
 interface Terminal {
@@ -59,7 +60,13 @@ const statusLabel: Record<string, string> = {
 };
 
 /* ---------- 部门树筛选（0081，同用户管理交互：本部门 + 子孙） ---------- */
-const { matchesDept, selectDept, selectUnassigned, unassignedOnly } = useDeptTreeFilter();
+const {
+  getDeptPath,
+  matchesDept,
+  selectDept,
+  selectUnassigned,
+  unassignedOnly,
+} = useDeptTreeFilter();
 async function handleDeptSelect(dept?: SystemDeptApi.Dept) {
   await selectDept(dept);
   gridApi.query();
@@ -185,7 +192,7 @@ onActivated(() => {
 /* ---------- 工单（和云资产一致）：跳资源工单页预填变更工单 ---------- */
 function openTicket(record: any) {
   router.push({
-    path: '/ops-center/office-ip',
+    path: '/ops-center/terminal',
     query: { mac: record.macAddress, source: 'terminal-change' },
   });
 }
@@ -204,24 +211,6 @@ async function loadDeptTree() {
   }
 }
 
-/** 部门子树 id 集合（本部门 + 全部子孙）：弹窗按此聚合祖先/子级绑定的段。 */
-function subtreeIds(deptId: number): Set<number> {
-  const childrenMap = new Map<number, number[]>();
-  for (const d of deptFlat.value) {
-    const parent = d.parentId ?? d.parent_id ?? 0;
-    if (!childrenMap.has(parent)) childrenMap.set(parent, []);
-    childrenMap.get(parent)!.push(d.id);
-  }
-  const set = new Set<number>();
-  const stack = [deptId];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    if (set.has(id)) continue;
-    set.add(id);
-    for (const child of childrenMap.get(id) ?? []) stack.push(child);
-  }
-  return set;
-}
 loadDeptTree();
 
 /* ---------- 编辑（低风险字段直改）/ 删除（误入账清理） ---------- */
@@ -292,123 +281,17 @@ async function handleDelete(record: any) {
     message.error(error?.message ?? '删除失败');
   }
 }
-/* ---------- 部门办公网网段管理（树节点铅笔 → 按部门管理绑定的 VLAN） ---------- */
-const vlanDialogVisible = ref(false);
+/* ---------- 部门办公网网段管理（树节点铅笔 → 共用 IpSegmentConfigModal：
+ * 文本框按行展示本部门、子树切块及上级沿用的段，保存按最终内容同步） ---------- */
 const vlanDialogDept = ref<SystemDeptApi.Dept | undefined>(undefined);
-const vlanDialogList = ref<any[]>([]);
-const vlanFormVisible = ref(false);
-const vlanEditingId = ref<number>();
-const vlanForm = reactive({
-  cidr: '',
-  deptIds: [] as number[],
-  gateway: '',
-  name: '',
-  vlanId: 100,
-});
+const vlanDeptPath = computed(() =>
+  getDeptPath(vlanDialogDept.value?.id, vlanDialogDept.value?.name ?? ''),
+);
+const vlanModalOpen = ref(false);
 
-async function handleDeptEdit(dept: SystemDeptApi.Dept) {
+function handleDeptEdit(dept: SystemDeptApi.Dept) {
   vlanDialogDept.value = dept;
-  vlanDialogVisible.value = true;
-  if (dept.id) {
-    await loadDeptVlans(dept.id);
-  }
-}
-
-/** 该部门（直接绑定）的 VLAN 清单。 */
-async function loadDeptVlans(deptId: number) {
-  const page = await requestClient.get('/infra/vlan/page', {
-    params: { pageNo: 1, pageSize: 200 },
-  });
-  const rows = ((page as any)?.list ?? []) as any[];
-  const scope = subtreeIds(deptId);
-  vlanDialogList.value = rows.filter((row) =>
-    (row.deptIds ?? []).some((id: number) => scope.has(id)),
-  );
-}
-
-async function openVlanCreate() {
-  const deptId = vlanDialogDept.value?.id;
-  if (!deptId) return;
-  vlanEditingId.value = undefined;
-  vlanForm.name = `办公网-${vlanDialogDept.value?.name ?? ''}`;
-  vlanForm.cidr = '';
-  vlanForm.gateway = '';
-  vlanForm.vlanId = 100;
-  vlanFormVisible.value = true;
-}
-
-async function openVlanEdit(row: any) {
-  const deptId = vlanDialogDept.value?.id;
-  if (!deptId) return;
-  vlanEditingId.value = row.id;
-  // 回显以绑定清单为准，同时保证当前部门在绑定集合里。
-  let deptIds: number[] = [deptId];
-  try {
-    const bindings: any[] = await requestClient.get(
-      `/infra/vlan/dept-list?vlanId=${row.id}`,
-    );
-    deptIds = Array.from(
-      new Set([...(bindings.map((item) => item.deptId) ?? []), deptId]),
-    );
-  } catch {
-    /* 保持仅当前部门 */
-  }
-  vlanForm.name = row.name;
-  vlanForm.cidr = row.cidr;
-  vlanForm.gateway = row.gateway ?? '';
-  vlanForm.vlanId = row.vlanId ?? 100;
-  vlanForm.deptIds = deptIds;
-  vlanFormVisible.value = true;
-}
-
-async function handleVlanSubmit() {
-  if (!vlanForm.name.trim() || !vlanForm.cidr.trim()) {
-    message.warning('请填写名称和网段');
-    return;
-  }
-  try {
-    const payload = {
-      cidr: vlanForm.cidr,
-      deptIds: vlanForm.deptIds,
-      gateway: vlanForm.gateway,
-      name: vlanForm.name,
-      reservedRanges: '',
-      status: 0,
-      vlanId: vlanForm.vlanId,
-    };
-    if (vlanEditingId.value) {
-      await requestClient.put(
-        `/infra/vlan/update?id=${vlanEditingId.value}`,
-        payload,
-      );
-      message.success('VLAN 已更新');
-    } else {
-      await requestClient.post('/infra/vlan/create', payload);
-      message.success('VLAN 已创建');
-    }
-    vlanFormVisible.value = false;
-    const refreshId = vlanDialogDept.value?.id;
-    if (refreshId) {
-      await loadDeptVlans(refreshId);
-    }
-    gridApi.query();
-  } catch (error: any) {
-    message.error(error?.message ?? '保存失败');
-  }
-}
-
-async function handleVlanDelete(row: any) {
-  try {
-    await requestClient.delete(`/infra/vlan/delete?id=${row.id}`);
-    message.success('已删除');
-    const refreshId = vlanDialogDept.value?.id;
-    if (refreshId) {
-      await loadDeptVlans(refreshId);
-    }
-    gridApi.query();
-  } catch (error: any) {
-    message.error(error?.message ?? '删除失败');
-  }
+  vlanModalOpen.value = true;
 }
 </script>
 
@@ -557,80 +440,14 @@ async function handleVlanDelete(row: any) {
       </div>
     </div>
 
-    <!-- 部门办公网网段管理（树节点铅笔进入） -->
-    <a-modal
-      v-model:open="vlanDialogVisible"
-      :title="`${vlanDialogDept?.name ?? ''} · 办公网网段`"
-      :footer="null"
-      width="760px"
-    >
-      <div class="mb-3">
-        <a-button
-          type="primary"
-          size="small"
-          v-access:code="['infra:vlan:create']"
-          @click="openVlanCreate"
-        >
-          新增网段
-        </a-button>
-      </div>
-      <a-table
-        :data-source="vlanDialogList"
-        :columns="[
-          { title: '名称', dataIndex: 'name', width: 150 },
-          { title: 'VLAN ID', dataIndex: 'vlanId', width: 90 },
-          { title: '网段', dataIndex: 'cidr' },
-          { title: '网关', dataIndex: 'gateway', width: 130 },
-          { title: '操作', key: 'action', width: 120 },
-        ]"
-        :pagination="false"
-        size="small"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'action'">
-            <a-space :size="8">
-              <a-button
-                size="small"
-                type="link"
-                v-access:code="['infra:vlan:update']"
-                @click="openVlanEdit(record)"
-              >
-                编辑
-              </a-button>
-              <a-popconfirm
-                title="确认删除该网段？"
-                @confirm="handleVlanDelete(record)"
-              >
-                <a-button danger size="small" type="link" v-access:code="['infra:vlan:delete']">
-                  删除
-                </a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
-        </template>
-      </a-table>
-      <a-modal
-        v-model:open="vlanFormVisible"
-        :title="vlanEditingId ? '编辑网段' : '新增网段'"
-        width="520px"
-        @ok="handleVlanSubmit"
-      >
-        <a-form layout="vertical">
-          <a-form-item label="名称" required>
-            <a-input v-model:value="vlanForm.name" placeholder="如 研发办公网" />
-          </a-form-item>
-          <a-form-item label="VLAN ID" required>
-            <a-input-number v-model:value="vlanForm.vlanId" :min="1" :max="4094" style="width: 100%" />
-          </a-form-item>
-          <a-form-item label="网段 (CIDR)" required extra="前缀 /8 - /30，例如 192.168.1.0/24">
-            <a-input v-model:value="vlanForm.cidr" placeholder="192.168.1.0/24" />
-          </a-form-item>
-          <a-form-item label="网关" extra="可留空">
-            <a-input v-model:value="vlanForm.gateway" placeholder="192.168.1.1" />
-          </a-form-item>
-        </a-form>
-      </a-modal>
-    </a-modal>
+        <!-- 部门办公网 IP 段配置（三处共用的 IpSegmentConfigModal） -->
+    <IpSegmentConfigModal
+      v-model:open="vlanModalOpen"
+      asset-type="office"
+      :dept="vlanDialogDept"
+      :dept-path="vlanDeptPath"
+      @saved="gridApi.query()"
+    />
 
     <!-- Excel 导入（MAC upsert；分配 IP 导入不触碰） -->
     <ExcelImportModal

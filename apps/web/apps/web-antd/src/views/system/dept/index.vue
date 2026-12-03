@@ -266,13 +266,12 @@ const [Grid, gridApi] = useVbenVxeGrid({
     >
       <div class="mb-2 text-xs text-gray-400">
         办公网IP申报按申请人部门的 VLAN 网段自动分配地址；本部门未绑定时沿用上级部门。绑定与网段配置在
-        资产中心 → VLAN 配置 维护。
+        资产中心 → 终端设备 页部门树（铅笔）维护。
       </div>
       <a-table
         :data-source="vlanList"
         :columns="[
           { title: '名称', dataIndex: 'name', minWidth: 140 },
-          { title: 'VLAN ID', dataIndex: 'vlanKey', width: 90 },
           { title: '网段', dataIndex: 'cidr', width: 150 },
           { title: '网关', dataIndex: 'gateway', width: 130 },
           { title: '绑定层级', dataIndex: 'boundDeptName', width: 140 },

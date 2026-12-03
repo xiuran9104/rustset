@@ -9,22 +9,16 @@ import { downloadFileFromBlobPart, handleTree, isEmpty } from '@vben/utils';
 
 import { Card, message } from 'ant-design-vue';
 
-import type { ScanAssetSegmentApi } from '#/api/scan/asset-segment';
 import type { ScanResourceIpApi } from '#/api/scan/resource-ip';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
 import { getCloudPlatformList, getCloudZoneList } from '#/api/scan/cloud-platform';
 import { getBusinessApplicationList } from '#/api/scan/business-application';
-import {
-  createAssetSegment,
-  deleteAssetSegment,
-  getAssetSegmentList,
-  updateAssetSegment,
-} from '#/api/scan/asset-segment';
 import { getResourceIpList, replaceResourceIps } from '#/api/scan/resource-ip';
 import { getSimpleDictDataList } from '#/api/system/dict/data';
 import { getSimpleUserList } from '#/api/system/user';
 import { DeptTreeSelect } from '#/views/system/dept/components';
+import IpSegmentConfigModal from '../../components/IpSegmentConfigModal.vue';
 import { useDeptTreeFilter } from '../../composables/useDeptTreeFilter';
 import {
   createCloudResource,
@@ -206,102 +200,19 @@ const scanPortCount = computed(() => {
   }
 });
 
-/* ---------- 云资产/物理资产网段管理（0097：按钮归各自台账页） ---------- */
-const segmentVisible = ref(false);
+/* ---------- 云资产/物理资产网段管理（树节点铅笔 → 共用 IpSegmentConfigModal：
+ * 文本框按行展示本部门、子树切块及上级沿用的段，保存按最终内容同步） ---------- */
 const segmentDept = ref<any>(undefined);
-const segmentList = ref<ScanAssetSegmentApi.AssetSegment[]>([]);
-const segmentFormVisible = ref(false);
-const segmentEditingId = ref<number>();
-const segmentForm = ref<ScanAssetSegmentApi.AssetSegment>(defaultSegmentForm());
-const segmentTitle = computed(() =>
-  isPhysical.value ? '物理资产网段' : '云资产网段',
+const segmentDeptPath = computed(() =>
+  getDeptPath(segmentDept.value?.id, segmentDept.value?.name ?? ''),
 );
-const segmentColumns = [
-  { title: '网段', dataIndex: 'cidr' },
-  { title: '网关', dataIndex: 'gateway', width: 150 },
-  { title: '操作', key: 'action', width: 120 },
-];
+const segmentModalOpen = ref(false);
 
-function defaultSegmentForm(): ScanAssetSegmentApi.AssetSegment {
-  return {
-    asset_type: props.fixedResourceType,
-    cidr: '',
-    gateway: '',
-    deptId: segmentDept.value?.id,
-  };
-}
-
-/** 树节点铅笔：管理该部门绑定的网段（云页=云段，物理页=物理段）。 */
 function handleDeptEdit(dept: any) {
   segmentDept.value = dept;
-  segmentVisible.value = true;
-  loadSegments();
+  segmentModalOpen.value = true;
 }
 
-async function loadSegments() {
-  // 只列该部门节点绑定的网段。
-  const deptId = segmentDept.value?.id ?? null;
-  const all = await getAssetSegmentList();
-  segmentList.value = all.filter(
-    (row) =>
-      row.asset_type === props.fixedResourceType &&
-      (row.deptId ?? null) === deptId,
-  );
-}
-
-function extractMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function openSegmentCreate() {
-  segmentEditingId.value = undefined;
-  segmentForm.value = defaultSegmentForm();
-  segmentFormVisible.value = true;
-}
-
-function openSegmentEdit(row: ScanAssetSegmentApi.AssetSegment) {
-  segmentEditingId.value = row.id;
-  segmentForm.value = { ...row };
-  segmentFormVisible.value = true;
-}
-
-async function handleSegmentSubmit() {
-  if (!segmentForm.value.cidr.trim()) {
-    message.warning('请填写网段');
-    return;
-  }
-  try {
-    if (segmentEditingId.value) {
-      await updateAssetSegment(segmentEditingId.value, segmentForm.value);
-      message.success('网段已更新');
-    } else {
-      // create 支持批量（逗号/换行多表达式）；已存在的段后端静默跳过。
-      const created = Number(
-        (await createAssetSegment({
-          ...segmentForm.value,
-          deptId: segmentDept.value?.id,
-        })) ?? 0,
-      );
-      message.success(
-        created > 0 ? `已创建 ${created} 条网段` : '网段均已存在，未新增',
-      );
-    }
-    segmentFormVisible.value = false;
-    await loadSegments();
-  } catch (error) {
-    message.error(extractMessage(error, '保存失败'));
-  }
-}
-
-async function handleSegmentDelete(row: ScanAssetSegmentApi.AssetSegment) {
-  try {
-    await deleteAssetSegment(row.id!);
-    message.success('已删除');
-    await loadSegments();
-  } catch (error) {
-    message.error(extractMessage(error, '删除失败'));
-  }
-}
 function addIpRow() {
   editIps.value.push({
     ip: '',
@@ -432,7 +343,13 @@ async function fetchData() {
 }
 
 /* ---------- 部门树筛选（0081，同用户管理交互：本部门 + 子孙） ---------- */
-const { matchesDept, selectDept, selectUnassigned, unassignedOnly } = useDeptTreeFilter();
+const {
+  getDeptPath,
+  matchesDept,
+  selectDept,
+  selectUnassigned,
+  unassignedOnly,
+} = useDeptTreeFilter();
 async function handleDeptSelect(dept?: any) {
   await selectDept(dept);
   gridApi.query();
@@ -900,73 +817,13 @@ async function handleDeleteBatch() {
         :template-name="`${pageMeta.entity}导入模板.xlsx`"
         @success="gridApi.query()"
       />
-      <!-- 云资产/物理资产网段管理（0097：入口归各自台账页） -->
-      <a-modal
-        v-model:open="segmentVisible"
-        :title="`${segmentTitle}管理`"
-        :footer="null"
-        width="760px"
-      >
-        <div class="mb-3">
-          <a-button
-            type="primary"
-            size="small"
-            v-access:code="['infra:asset-segment:create']"
-            @click="openSegmentCreate"
-          >
-            新增网段
-          </a-button>
-        </div>
-        <a-table
-          :data-source="segmentList"
-          :columns="segmentColumns"
-          :pagination="false"
-          row-key="id"
-          size="small"
-        >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'action'">
-              <a-space :size="8">
-                <a-button
-                  size="small"
-                  type="link"
-                  v-access:code="['infra:asset-segment:update']"
-                  @click="openSegmentEdit(record)"
-                >
-                  编辑
-                </a-button>
-                <a-popconfirm
-                  title="确认删除该网段？"
-                  @confirm="handleSegmentDelete(record)"
-                >
-                  <a-button danger size="small" type="link" v-access:code="['infra:asset-segment:delete']">
-                    删除
-                  </a-button>
-                </a-popconfirm>
-              </a-space>
-            </template>
-          </template>
-        </a-table>
-        <a-modal
-          v-model:open="segmentFormVisible"
-          :title="segmentEditingId ? '编辑网段' : '新增网段'"
-          width="520px"
-          @ok="handleSegmentSubmit"
-        >
-          <a-form layout="vertical">
-            <a-form-item
-              label="网段"
-              required
-              extra="支持单 IP / CIDR / 范围（10.1.1.5-10.1.1.20 或 10.1.1.5-50）/ 逗号换行批量；已存在的自动跳过"
-            >
-              <a-input v-model:value="segmentForm.cidr" placeholder="如 10.40.0.0/16；10.20.1.0/24" />
-            </a-form-item>
-            <a-form-item label="网关" extra="可留空">
-              <a-input v-model:value="segmentForm.gateway" placeholder="如 10.40.0.1" />
-            </a-form-item>
-          </a-form>
-        </a-modal>
-      </a-modal>
+            <!-- 云资产/物理资产 IP 段配置（三处共用的 IpSegmentConfigModal） -->
+      <IpSegmentConfigModal
+        v-model:open="segmentModalOpen"
+        :asset-type="fixedResourceType"
+        :dept="segmentDept"
+        :dept-path="segmentDeptPath"
+      />
 
       <a-modal
         v-model:open="modalVisible"
